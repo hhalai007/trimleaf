@@ -8,7 +8,7 @@ The Windows download contains:
 | [PyQt6](https://riverbankcomputing.com/software/pyqt/) | GPL-3.0 |
 | [Qt 6](https://www.qt.io), with FFmpeg and PDFium | LGPL-3.0, LGPL-2.1, BSD-3-Clause and others ([details](https://doc.qt.io/qt-6/licenses-used-in-qt.html)) |
 | [NumPy](https://numpy.org) | BSD-3-Clause |
-| [OpenCV](https://opencv.org) | Apache-2.0 ([parts](https://github.com/opencv/opencv-python/blob/4.x/LICENSE-3RD-PARTY.txt)) |
+| [ONNX Runtime](https://onnxruntime.ai) | MIT ([parts](https://github.com/microsoft/onnxruntime/blob/main/ThirdPartyNotices.txt)) |
 | [PyInstaller](https://pyinstaller.org) start-up code | GPL-2.0-or-later with an exception for bundled apps |
 
 Downloaded only when you ask for it, and not included:
@@ -18,4 +18,5 @@ Downloaded only when you ask for it, and not included:
 | [Android platform-tools (adb)](https://developer.android.com/tools/releases/platform-tools) | Google's Android SDK terms |
 | [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) face finder | MIT |
 | [SFace](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface) face recognition | Apache-2.0 |
+| [CLIP](https://github.com/openai/CLIP) photo search, [converted](https://huggingface.co/Xenova/clip-vit-base-patch32) | MIT |
 | [UAD-ng ratings](https://github.com/Universal-Debloater-Alliance/universal-android-debloater-next-generation) | GPL-3.0 |

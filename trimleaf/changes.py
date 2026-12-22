@@ -119,7 +119,10 @@ def undo(t: Target, c: Change, apps: dict[str, App]) -> Result:
         return Result(False, why)
     phone, user = t.phone, t.user
     if c.kind == "setting":
-        r = actions.put_setting(phone, c.detail["key"], c.detail["old"])
+        for key, old in ((c.detail["key"], c.detail["old"]), *c.detail.get("more", ())):
+            r = actions.put_setting(phone, key, old or "null")
+            if not r.ok:
+                break
     elif c.kind in ("uninstall", "uninstall_keep"):
         r = actions.restore_system(phone, c.package, user) if c.system else \
             actions.install_apks(phone, _backup_files(c))

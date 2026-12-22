@@ -10,10 +10,11 @@ sys.path.insert(0, str(root))
 from PyQt6.QtCore import Qt  # noqa: E402
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
-from trimleaf import battery as b, memory  # noqa: E402
+from trimleaf import battery as b, memory, vitals  # noqa: E402
 from trimleaf.models import App, Snapshot  # noqa: E402
 from trimleaf.parsers import BatteryUse  # noqa: E402
 from trimleaf.ui import theme, window as w  # noqa: E402
+from trimleaf.ui.vitals import LivePanel  # noqa: E402
 
 app = QApplication([])
 app.setStyle("Fusion")
@@ -50,6 +51,23 @@ def snapshot(earlier=False):
                  storage_total=128 * 2 ** 30, storage_free=21 * 2 ** 30, history_start=NOW - timedelta(days=250),
                  battery_hours=26.8, screen_hours=7.1, battery_used=5000, stats_start=NOW - timedelta(days=1.2),
                  settings={"system screen_off_timeout": "120000", "global wifi_scan_always_enabled": "1"})
+    G, day = 10 ** 9, NOW - timedelta(hours=24)
+    s.storage_parts = [("Photos", 38 * G), ("Apps and their data", 31 * G), ("Videos", 24 * G), ("System", 11 * G),
+                       ("Other files", 7 * G), ("Music and audio", 4 * G)]
+    minutes = [22, 31, 12, 4, 0, 0, 0, 0, 0, 0, 8, 17, 12, 6, 9, 21, 14, 8, 11, 26, 18, 9, 33, 41, 12]
+    s.activity = vitals.Activity(timedelta(minutes=sum(minutes)), 64, 112,
+                                 [(day.replace(minute=0, second=0) + timedelta(hours=n), m) for n, m in enumerate(minutes)],
+                                 [(p, timedelta(minutes=m)) for p, m in (("com.example.reelhouse", 141), ("com.example.chatterbox", 88),
+                                                                         ("com.example.tunewave", 32), ("com.example.trailmate", 12))])
+
+    def sensor(kind, users=(), reading=""):
+        return vitals.Sensor(kind, kind, "Example", kind, vitals.SENSORS[kind][0], 100, set(users), reading, "10:42" if reading else "")
+    s.details = vitals.Details("Example X1", 8, 3200, 12 * 2 ** 30, "1080 × 2400", 120, NOW - timedelta(days=40), True, True,
+                               timedelta(days=3, hours=4), "5G", {"RSSI": "-54", "Link speed": "866Mbps", "Frequency": "5180MHz"},
+                               "Good", "Li-ion", 212, 4870,
+                               [sensor("accelerometer", (1000, 10302)), sensor("light", (1000,), "182 lx"), sensor("pressure", (), "1,014 hPa"),
+                                sensor("proximity", (), "5 cm"), sensor("gyroscope"), sensor("step_counter", (10308,)), sensor("magnetic_field")],
+                               [("system_server", 52), ("com.example.torchlight", 31), ("surfaceflinger", 24), ("com.example.chatterbox", 11)])
     s.consumers = b.build(apps, {a.uid: BatteryUse(a.battery_mah, a.background_mah) for a in apps}, details, 5000, 26)
     return s
 
@@ -57,6 +75,24 @@ def snapshot(earlier=False):
 class NoPhone:
     def devices(self):
         return []
+
+
+class ExamplePhone:
+    """Answers live readings with numbers that wander a little."""
+    serial, n = "example", 0
+
+    def shell(self, command, timeout=0):
+        from math import sin
+        from types import SimpleNamespace
+        ExamplePhone.n = n = self.n + 1
+        busy = sum(30 + 14 * sin(k / 2) + 6 * sin(k * 1.7) for k in range(n))
+        text = (f"@@uptime\n{n * 3 + 100}\n@@stat\ncpu {int(busy * 100)} 0 0 {int(n * 10000 - busy * 100)} 0 0 0 0\n@@clock\n2400000\n"
+                f"@@memory\nMemTotal: 12582912 kB\nMemAvailable: {int(5400000 + 500000 * sin(n / 4))} kB\n"
+                f"@@network\nwlan0: {int(n * 2.4e6 + 9e5 * sin(n))} 0 0 0 0 0 0 0 {n * 180000} 0\n@@battery\n  level: 81\n  status: 3\n"
+                f"  voltage: 4010\n  temperature: 291\n  Charge counter: 3944000\n@@current\n{int(-420 - 130 * sin(n / 3))}\n"
+                f"@@heat\nThermal Status: 0\nTemperature{{mValue={33 + sin(n / 6):.1f}, mType=3, mName=skin}}\n"
+                f"Temperature{{mValue=46.0, mType=0, mName=CPU}}\n")
+        return SimpleNamespace(output=text, ok=True)
 
 
 for mode, pages in (("light", ("overview", "apps", "battery")), ("dark", ("overview", "apps", "battery"))):
@@ -77,12 +113,19 @@ for mode, pages in (("light", ("overview", "apps", "battery")), ("dark", ("overv
         time.sleep(.01)
     x.devices.addItem("Example Phone (USB)", "example")
     x.devices.setCurrentIndex(0)
+    x.phone = ExamplePhone()
     x.show_snapshot(now, mem, {})
     x.table.selectRow(next(r for r in range(x.proxy.rowCount()) if "torch" in x.proxy.index(r, w.PACKAGE).data()))
     x.model.set_checked(["com.example.torchlight", "com.example.dragonquarry"], True)
     x.battery_page.select(10302)
     for page in pages:
         x.go(page)
+        x.resize(1280, 1160 if page == "overview" else 800)
+        if page == "overview":
+            live = next(iter(x.findChildren(LivePanel)))
+            live.timer.stop()
+            for _ in range(45):
+                live.show_reading(vitals.parse_live(x.phone.shell("").output))
         for _ in range(12):
             app.processEvents()
             time.sleep(.01)

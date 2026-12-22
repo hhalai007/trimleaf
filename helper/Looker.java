@@ -39,6 +39,7 @@ public class Looker {
     static final int WORK = 512, CROP = 192;
     static int thumb = 256;
     static OutputStream out;
+    static volatile long alive = System.nanoTime();
 
     public static void main(String[] args) throws Exception {
         if (args.length > 0) thumb = Integer.parseInt(args[0]);
@@ -48,7 +49,22 @@ public class Looker {
         final Semaphore room = new Semaphore(n * 3);
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in, "UTF-8"));
         String line;
+        // A broken connection is not always noticed. Never stay behind on the phone.
+        Thread watch = new Thread() {
+            public void run() {
+                while (System.nanoTime() - alive < 180_000_000_000L) {
+                    try {
+                        sleep(5000);
+                    } catch (InterruptedException ignored) {
+                    }
+                }
+                Runtime.getRuntime().halt(0);
+            }
+        };
+        watch.setDaemon(true);
+        watch.start();
         while ((line = in.readLine()) != null) {
+            alive = System.nanoTime();
             final String[] f = line.split("\t", 3);
             if (f.length < 3) continue;
             room.acquire();
@@ -133,6 +149,7 @@ public class Looker {
                 out.write(head.getBytes("US-ASCII"));
                 out.write(jpg);
                 out.flush();
+                alive = System.nanoTime();
             }
         } catch (Exception gone) {
             Runtime.getRuntime().halt(1);

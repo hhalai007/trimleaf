@@ -13,6 +13,7 @@ from ..models import PRESETS, Criteria, matches
 from . import theme
 from .common import human_date, human_size
 from .tools import ToolTab
+from .vitals import LivePanel, day_card, phone_card, sensor_card, storage_card
 from .widgets import BarRow, Meter, button, card, clear, count, label, paint_avatar, paint_bar
 
 FIX_LABELS = {**LABELS, "bglocation": "Stop background location"}
@@ -74,6 +75,8 @@ class OverviewPage(ToolTab):
         if s.screen_hours is not None and s.battery_hours:
             tile("Screen time on battery", f"{s.screen_hours:.1f} h", f"of {s.battery_hours:.0f} h on battery")
         self.body.addLayout(tiles)
+        if w.phone:
+            self.body.addWidget(LivePanel(w))
 
         columns = QHBoxLayout()
         columns.setSpacing(14)
@@ -127,6 +130,13 @@ class OverviewPage(ToolTab):
         box.addStretch()
         columns.addWidget(f, 2)
         self.body.addLayout(columns)
+        if s.details:
+            for left, right in ((day_card, storage_card), (phone_card, sensor_card)):
+                columns = QHBoxLayout()
+                columns.setSpacing(14)
+                columns.addWidget(left(s), 3)
+                columns.addWidget(right(s), 2)
+                self.body.addLayout(columns)
         self.body.addStretch()
 
     def _important_changes(self):

@@ -6,7 +6,7 @@ from PyQt6.QtGui import QIcon, QImage, QPainter, QPainterPath, QPixmap
 from PyQt6.QtWidgets import (QCompleter, QDialog, QDialogButtonBox, QInputDialog, QLabel, QLineEdit, QListView, QListWidget,
                              QListWidgetItem, QVBoxLayout)
 
-from .. import faces
+from .. import faces, scenes
 from ..media import Person
 from .common import Task
 from .widgets import count, label
@@ -110,25 +110,41 @@ def ask_name(parent, person: Person, names: list[str]) -> str | None:
     return " ".join(d.textValue().split())[:60] if d.exec() else None
 
 
-class FacesDialog(QDialog):
-    """Explains face search and fetches the models. Accepted once they are there."""
+class ThingsList(PeopleList):
+    """Square tiles: things and scenes instead of people."""
+
+    @staticmethod
+    def round(jpg: bytes, size: int, ratio: float = 1) -> QPixmap:
+        real, image = round(size * ratio), QImage.fromData(jpg)
+        side = min(image.width(), image.height())
+        pix = QPixmap(real, real)
+        pix.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pix)
+        p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(0, 0, real, real), real / 10, real / 10)
+        p.setClipPath(path)
+        p.drawImage(QRectF(0, 0, real, real), image, QRectF((image.width() - side) / 2, (image.height() - side) / 2, side, side))
+        p.end()
+        pix.setDevicePixelRatio(ratio)
+        return pix
+
+
+class ModelDialog(QDialog):
+    """Explains a feature and fetches its models. Accepted once they are there."""
+    TITLE = HEAD = TEXT = ""
+    SIZE = 0
+    fetch = None
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Find faces")
+        self.setWindowTitle(self.TITLE)
         self.setMinimumWidth(560)
         box = QVBoxLayout(self)
         box.setContentsMargins(24, 22, 24, 18)
         box.setSpacing(14)
-        box.addWidget(label("Sort photos by person", "h1"))
-        text: QLabel = label(
-            "Trimleaf looks for faces in your photos and puts photos of the same person together.<br><br>"
-            "<b>It stays on this computer.</b> Nothing is uploaded. Face cut-outs, the numbers that describe them and the names you "
-            "give are saved in the app's data folder, not encrypted. You can delete them at any time.<br><br>"
-            "<b>It makes mistakes,</b> above all with children, relatives who look alike, and small or turned faces. Check "
-            "before you delete photos.<br><br>"
-            "<b>Other people's faces are personal data.</b> Use this for your own photos, not to identify strangers.<br><br>"
-            "It needs two free models from the OpenCV project (39 MB, from GitHub), downloaded once.", "", True)
+        box.addWidget(label(self.HEAD, "h1"))
+        text: QLabel = label(self.TEXT, "", True)
         box.addWidget(text)
         self.message = label("", "muted", True)
         box.addWidget(self.message)
@@ -146,5 +162,26 @@ class FacesDialog(QDialog):
         def failed(text):
             self.go.setEnabled(True)
             self.message.setText(f"That did not work: {text}")
-        Task(lambda emit: faces.download(emit), lambda _: self.accept(), failed,
-             lambda done: self.message.setText(f"Downloading… {done / 1e6:.0f} of 39 MB")).start()
+        fetch = type(self).fetch
+        Task(lambda emit: fetch(emit), lambda _: self.accept(), failed,
+             lambda done: self.message.setText(f"Downloading… {done / 1e6:.0f} of {self.SIZE} MB")).start()
+
+
+class FacesDialog(ModelDialog):
+    TITLE, HEAD, SIZE, fetch = "Find faces", "Sort photos by person", 39, staticmethod(faces.download)
+    TEXT = ("Trimleaf looks for faces in your photos and puts photos of the same person together.<br><br>"
+            "<b>It stays on this computer.</b> Nothing is uploaded. Face cut-outs, the numbers that describe them and the names you "
+            "give are saved in the app's data folder, not encrypted. You can delete them at any time.<br><br>"
+            "<b>It makes mistakes,</b> above all with children, relatives who look alike, and small or turned faces. Check "
+            "before you delete photos.<br><br>"
+            "<b>Other people's faces are personal data.</b> Use this for your own photos, not to identify strangers.<br><br>"
+            "It needs two free models from the OpenCV project (39 MB, from GitHub), downloaded once.")
+
+
+class ScenesDialog(ModelDialog):
+    TITLE, HEAD, SIZE, fetch = "Search photos", "Search photos by what they show", 156, staticmethod(scenes.download)
+    TEXT = ("Type what you are looking for, such as <i>car</i>, <i>phone on a table</i> or <i>birthday cake</i>, or browse common things."
+            "<br><br><b>It stays on this computer.</b> Neither your photos nor your searches are sent anywhere.<br><br>"
+            "<b>It is a guess.</b> Small things in the background are easily missed, and some results will be wrong. It understands "
+            "English best. Check before you delete photos.<br><br>"
+            "It needs the free CLIP model (156 MB, from Hugging Face), downloaded once.")

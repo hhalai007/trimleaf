@@ -172,6 +172,9 @@ class Snapshot:
     battery_used: float | None = None    # mAh in the period
     consumers: list = field(default_factory=list)      # battery.Consumer, biggest first
     settings: dict[str, str] = field(default_factory=dict)
+    details: object = None              # vitals.Details
+    activity: object = None             # vitals.Activity, None when the phone keeps no record
+    storage_parts: list[tuple[str, int]] = field(default_factory=list)
 
 
 @dataclass

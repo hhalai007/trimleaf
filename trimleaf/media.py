@@ -203,6 +203,7 @@ class Library:
         # Faces. "searched" also remembers photos without any; "apart" the faces the user took out of a person.
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS searched (path TEXT, size INTEGER, PRIMARY KEY (path, size)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS scene (path TEXT, size INTEGER, middle BLOB, corners BLOB, PRIMARY KEY (path, size));
             CREATE TABLE IF NOT EXISTS face (id INTEGER PRIMARY KEY, path TEXT, size INTEGER, x REAL, y REAL, w REAL, h REAL,
                                              pixels REAL, print BLOB, jpg BLOB, person INTEGER);
             CREATE INDEX IF NOT EXISTS face_path ON face (path);
@@ -260,7 +261,7 @@ class Library:
         for p in gone:
             self.by_path.pop(p, None)
         with self.lock:
-            for table in ("thumb", "look2", "searched", "face"):
+            for table in ("thumb", "look2", "searched", "face", "scene"):
                 self.db.executemany(f"DELETE FROM {table} WHERE path=?", [(p,) for p in gone])
             self.db.commit()
 
@@ -268,8 +269,28 @@ class Library:
         with self.lock:
             self.db.execute("DELETE FROM thumb")
             self.db.execute("DELETE FROM look2")
+            self.db.execute("DELETE FROM scene")
             self.db.commit()
             self.db.execute("VACUUM")
+
+    # --- what photos show ---
+    def scene_levels(self) -> dict[tuple[str, int], int]:
+        with self.lock:
+            return {(p, s): 2 if done else 1 for p, s, done in self.db.execute("SELECT path, size, corners IS NOT NULL FROM scene")}
+
+    def add_scenes(self, found: dict[Item, object], step: int) -> None:
+        with self.lock:
+            if step == 1:
+                self.db.executemany("INSERT OR REPLACE INTO scene (path, size, middle) VALUES (?,?,?)",
+                                    [(i.path, i.size, v.tobytes()) for i, v in found.items()])
+            else:
+                self.db.executemany("UPDATE scene SET corners=? WHERE path=? AND size=?",
+                                    [(v.tobytes(), i.path, i.size) for i, v in found.items()])
+            self.db.commit()
+
+    def scene_rows(self) -> list[tuple[str, int, bytes, bytes | None]]:
+        with self.lock:
+            return self.db.execute("SELECT path, size, middle, corners FROM scene").fetchall()
 
     # --- faces ---
     def searched(self) -> set[tuple[str, int]]:

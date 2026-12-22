@@ -394,13 +394,6 @@ def save_copy(phone: Phone, path: str, size: int, folder: Path) -> Result:
 
 # --- phone -------------------------------------------------------------------
 
-def set_animation_scale(phone: Phone, scale: str) -> Result:
-    if scale not in ("0", "0.5", "1"):
-        raise ValueError(scale)
-    return _simple(phone, " && ".join(f"settings put global {k} {scale}" for k in (
-        "window_animation_scale", "transition_animation_scale", "animator_duration_scale")))
-
-
 def screenshot(phone: Phone, target: str) -> Result:
     remote = "/data/local/tmp/trimleaf-shot.png"
     r = phone.shell(f"screencap -p {remote}")

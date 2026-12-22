@@ -20,8 +20,9 @@ a = Analysis([str(root / "packaging/launch.py")], pathex=[str(root)],
              datas=[(str(root / "trimleaf/assets"), "trimleaf/assets"), (str(root / "trimleaf/looker.dex"), "trimleaf"),
                     (str(root / "LICENSE"), "."), (str(root / "THIRD_PARTY.md"), ".")],
              hiddenimports=["PyQt6.QtMultimedia", "PyQt6.QtMultimediaWidgets", "PyQt6.QtPdf", "PyQt6.QtPdfWidgets"],
-             excludes=["tkinter", "PIL", "matplotlib", "scipy", "pandas", "pytest", "IPython", "PyQt5", "PySide6"])
-# OpenCV's video part (30 MB) is not used.
-a.binaries = [b for b in a.binaries if "opencv_videoio_ffmpeg" not in b[0]]
+             excludes=["tkinter", "PIL", "matplotlib", "scipy", "pandas", "pytest", "IPython", "PyQt5", "PySide6",
+                       "cv2", "onnxruntime.transformers", "onnxruntime.quantization", "onnxruntime.tools", "sympy", "google.protobuf"])
+# A stand-in for missing graphics drivers (20 MB). Trimleaf does not use OpenGL.
+a.binaries = [b for b in a.binaries if "opengl32sw" not in b[0].lower()]
 exe = EXE(PYZ(a.pure), a.scripts, a.binaries, a.datas, name="Trimleaf", console=False, upx=False,
           icon=str(root / "trimleaf/assets/trimleaf.ico"), version=info)

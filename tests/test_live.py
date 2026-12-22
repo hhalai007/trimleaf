@@ -100,8 +100,6 @@ def test_storage(phone, tmp_path):
 
 
 def test_phone_tools(phone, tmp_path):
-    assert act.set_animation_scale(phone, "0.5").ok
-    assert phone.shell("settings get global window_animation_scale").output.strip() == "0.5"
     shot = act.screenshot(phone, str(tmp_path / "s.png"))
     assert shot.ok, shot.output
     assert (tmp_path / "s.png").read_bytes()[:4] == b"\x89PNG"

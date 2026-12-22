@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from typing import Callable
 
-from . import battery as b, parsers as p
+from . import battery as b, parsers as p, vitals
 from .access import BACKGROUND_OP, NOTIFY, OPS, TRACKED, USE_OPS, P, keys_for_permissions
 from .adb import AdbError, Phone
 from .models import App, Snapshot
@@ -57,13 +57,15 @@ def scan(phone: Phone, progress: Callable[[str], None] = lambda _: None) -> Snap
     ops = "|".join([*OPS, BACKGROUND_OP, "WAKE_LOCK"])
     commands = {
         "packages": "dumpsys -t 60 package packages",
-        "usage": "dumpsys -t 60 usagestats | grep -E '^ *user=|lastTime|usedByUser=|NOTIFICATION_INTERRUPTION'",
+        "usage": "dumpsys -t 60 usagestats | grep -E '^ *user=|lastTime|usedByUser=|NOTIFICATION_INTERRUPTION|type=("
+                 + vitals.EVENTS + ")'",
         "battery": "dumpsys -t 60 batterystats --usage",
         "checkin": "dumpsys -t 60 batterystats --checkin | "
                    "grep -E '^[0-9]+,[0-9]+,l,(bt|wl|awl|wua|jb|nt|fg|fgs|sr|pr),'",
         "sizes": "dumpsys -t 60 diskstats",
         "ops": f"dumpsys -t 60 appops | grep -E '^ +(Uid|Package) |^ +({ops}):|^ +[A-Z_]+ \\(|Access: \\['",
         "basics": _basics(user),
+        "details": vitals.DETAIL,
     }
     with ThreadPoolExecutor(4) as pool:
         futures = {k: pool.submit(phone.shell, v, 90) for k, v in commands.items()}
@@ -175,12 +177,15 @@ def scan(phone: Phone, progress: Callable[[str], None] = lambda _: None) -> Snap
     df = re.search(r"^\S+\s+(\d+)\s+\d+\s+(\d+)\s+\d+%", basics.get("storage", ""), re.M)
     android = basics.get("android", "").split()
     temp = state.get("temperature", "")
+    total_space, free = (int(df.group(1)) * 1024, int(df.group(2)) * 1024) if df else (0, 0)
     return Snapshot(
+        details=vitals.parse_details(out["details"]), activity=vitals.parse_activity(out["usage"], now, user),
+        storage_parts=vitals.parse_storage(out["sizes"], total_space - free),
         apps=sorted(apps, key=lambda a: a.name.lower()), user=user, now=now, capacity=capacity,
         removed_system=sorted(n for n, r in raw.items() if r.system and not r.installed),
         known_packages=set(raw), warnings=warnings, history_start=usage.history_start,
         battery_level=state.get("level", ""), battery_temp=f"{int(temp) / 10:.0f}" if temp.isdigit() else "",
-        storage_total=int(df.group(1)) * 1024 if df else 0, storage_free=int(df.group(2)) * 1024 if df else 0,
+        storage_total=total_space, storage_free=free,
         android=android[0] if android else "", sdk=sdk,
         device_id=basics.get("serial", "").strip() or phone.serial, stats_start=stats_start,
         battery_hours=period.hours, screen_hours=period.screen_hours, battery_used=total,

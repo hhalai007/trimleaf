@@ -2,12 +2,15 @@
 
 - [First start](#first-start)
 - [Connecting](#connecting)
+- [Overview](#overview)
 - [Apps](#apps)
 - [Battery](#battery)
 - [Photos and videos](#photos-and-videos)
 - [People](#people)
+- [Search photos](#search-photos)
 - [Documents and clean up](#documents-and-clean-up)
 - [Undo, results and recipes](#undo-results-and-recipes)
+- [Phone tools](#phone-tools)
 - [Limits worth knowing](#limits-worth-knowing)
 - [Problems](#problems)
 - [Check your download](#check-your-download)
@@ -27,6 +30,19 @@ a cable, turn on **Wireless debugging** (Android 11 or newer) and pair with the 
 the connection address use different ports.
 
 Use Wi-Fi debugging only on networks you trust, and turn off USB debugging when you are done.
+
+## Overview
+
+- **Live** reads the phone every 3 seconds while the page is open. The readings include the small load of measuring, and
+  over Wi-Fi also Trimleaf's own traffic. **Pause** stops it.
+- **Battery power** is what the battery gives, or takes while charging. The hours left assume you carry on like that.
+- **Last 24 hours** shows screen time, unlocks, alerts and your most used apps. Hover a bar for that hour.
+- **Sensors** lists what the phone has and which apps were using it at the last scan. **Show all** opens
+  live readings, five times a second, for the standard sensors. They stop when you close that window.
+- **Battery capacity** is the figure the phone reports. Many phones simply report the original value, so it does not
+  prove how worn the battery is.
+
+Anything a phone does not report is left out or shown as "–".
 
 ## Apps
 
@@ -71,6 +87,22 @@ no two people, and kept 98% of each person's photos together. Expect less with c
 people photographed years apart, and turned or covered faces. Recognition can also be less accurate for some groups of
 people than others. It prefers splitting one person into two groups over mixing two people. Check before deleting.
 
+## Search photos
+
+Type into the search box on **Photos and videos**, such as *car*, *phone on a table*, *birthday cake* or *people at the
+beach*, and press Enter. **Things** shows common subjects as tiles.
+
+The first time, click **Learn my photos**. It downloads a free model (156 MB) and looks at each photo once, in the
+folder and dates you have chosen. A quick pass handled about 180 photos a second on the computer it was measured on, and
+searching works from then on. A closer look at about 50 a second follows, which finds small things. You can stop and
+continue.
+
+- Short, plain English works best. Folder and date filters apply to searches too.
+- **Best matches** usually fit. **Could also fit** is a mixed bag.
+- **How good is it?** With 1,000 labelled public photos and 80 kinds of things, 7 of the first 10 results were right on
+  average. Large and clear subjects do much better than small things in the background. Check before deleting.
+- Videos are not searched.
+
 ## Documents and clean up
 
 **Documents** previews PDFs and text. *Identical copies* compares contents. *Several versions* only compares names, so
@@ -84,6 +116,17 @@ open the files before deleting.
 ticked the APK backup. After about 6 hours on battery before and after a change, it also shows whether the change helped.
 
 **Phone tools > Recipe** saves what you removed and limited, to repeat on other phones. You see each step first.
+
+## Phone tools
+
+- **Settings** show the current value and can be reversed under **Undo and results**.
+- **Switches** turn radios and modes on and off. Wi-Fi and airplane mode need a cable, because they would cut the
+  connection.
+- **Private DNS:** if websites stop loading after a change, set it back to *Automatic* or *Off*.
+- **Use the phone from here** presses keys, types plain English text and opens links.
+- **Phone report** contains no serial number or app list. **System log** and **Bug report** can contain private details:
+  look before you share them.
+- **Turn off USB debugging** is a good last step when you are done.
 
 ## Limits worth knowing
 

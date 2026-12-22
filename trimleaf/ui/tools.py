@@ -1,22 +1,16 @@
-"""Tabs beside the app list: storage clean-up, removed system apps, phone shortcuts."""
+"""Tabs beside the app list: storage clean-up and removed system apps."""
 from __future__ import annotations
 
-import json
-from datetime import datetime
 from pathlib import Path
 
 from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtGui import QIcon, QPixmap
-from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
-                             QListWidget, QMessageBox, QPushButton, QSpinBox, QTableWidget, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QAbstractItemView, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QListWidget, QPushButton,
+                             QSpinBox, QTableWidget, QVBoxLayout, QWidget)
 
-from .. import actions, changes, ratings
-from ..adb import Phone
-from ..memory import PhoneMemory
+from .. import actions
 from ..models import friendly_name
-from ..scanner import scan
 from .common import SortItem, human_date, human_size
-from .dialogs import ChecklistDialog
 
 
 DUPLICATE_NOTE = ("WhatsApp copies: a photo deleted here also disappears from its chat on this phone. "
@@ -283,130 +277,3 @@ class RestoreTab(ToolTab):
         if packages and w.ready():
             phone, user = w.phone, w.snapshot.user
             w.bulk("Restore", packages, lambda p: actions.restore_system(phone, p, user), str)
-
-
-class PhoneTab(ToolTab):
-    def __init__(self, window):
-        super().__init__(window)
-        g = QGroupBox("Install")
-        row = QHBoxLayout(g)
-        row.addWidget(self.button("Install APKs…", self.install))
-        row.addWidget(self.button("Install one split app…", self.install_split,
-                                  "Pick every part of one app, such as a folder saved by the backup option"))
-        row.addStretch()
-        self.box.addWidget(g)
-        g = QGroupBox("Recipe: repeat this clean-up on another phone")
-        row = QHBoxLayout(g)
-        row.addWidget(self.button("Save recipe…", self.save_recipe,
-                                  "Saves what you removed, disabled, limited, silenced and took access from"))
-        row.addWidget(self.button("Apply a recipe…", self.apply_recipe,
-                                  "Works on every connected phone you pick. You see each step first."))
-        row.addStretch()
-        self.box.addWidget(g)
-        g = QGroupBox("Make it feel faster")
-        row = QHBoxLayout(g)
-        self.scale = QComboBox()
-        for label, value in (("Normal (1x)", "1"), ("Twice as fast (0.5x)", "0.5"), ("Off", "0")):
-            self.scale.addItem(label, value)
-        row.addWidget(QLabel("Animations"))
-        row.addWidget(self.scale)
-        row.addWidget(self.button("Apply", self.animations))
-        row.addStretch()
-        self.box.addWidget(g)
-        g = QGroupBox("Other")
-        row = QHBoxLayout(g)
-        row.addWidget(self.button("Save a screenshot…", self.shot))
-        row.addWidget(self.button("Restart phone…", self.reboot))
-        row.addStretch()
-        self.box.addWidget(g)
-        self.box.addStretch()
-
-    def install(self):
-        files, _ = QFileDialog.getOpenFileNames(self, "Choose apps to install", "", "Android apps (*.apk)")
-        if files and self.window_.ready():
-            phone = self.window_.phone
-            self.window_.bulk("Install", files, lambda f: actions.install_apks(phone, [f]), lambda f: Path(f).name)
-
-    def install_split(self):
-        files, _ = QFileDialog.getOpenFileNames(self, "Choose all parts of one app", "", "Android apps (*.apk)")
-        if files and self.window_.ready():
-            phone = self.window_.phone
-            self.window_.quick("Installing…", "install", lambda: actions.install_apks(phone, files), rescan=True)
-
-    def save_recipe(self):
-        w = self.window_
-        if not w.ready():
-            return
-        recipe = changes.make_recipe(w.snapshot, w.memory.changes())
-        count = sum(len(recipe[k]) for k in changes.RECIPE_KINDS)
-        if not count:
-            QMessageBox.information(self, "Nothing to save", "You have not changed anything on this phone yet.")
-            return
-        path, _ = QFileDialog.getSaveFileName(self, "Save recipe", "phone-recipe.json", "Recipe (*.json)")
-        if path:
-            try:
-                Path(path).write_text(json.dumps(recipe, indent=2), encoding="utf-8")
-            except OSError as e:
-                QMessageBox.warning(self, "Could not save", str(e))
-            else:
-                w.statusBar().showMessage(f"Saved {count} steps to {path}", 8000)
-
-    def apply_recipe(self):
-        w = self.window_
-        if not w.ready():
-            return
-        path, _ = QFileDialog.getOpenFileName(self, "Choose a recipe", "", "Recipe (*.json)")
-        if not path:
-            return
-        try:
-            recipe = changes.read_recipe(path)
-        except ValueError as e:
-            QMessageBox.warning(self, "Cannot use this file", str(e))
-            return
-        devices = [d for d in w.device_list if d.ready]
-        if len(devices) > 1:
-            d = ChecklistDialog("Apply a recipe", "Which phones?", [x.label for x in devices], "Next", self)
-            if not d.exec():
-                return
-            devices = [devices[i] for i in d.chosen()]
-        adb = w.adb
-
-        def plan(emit):
-            steps = []
-            for device in devices:
-                emit(f"Checking {device.label}…")
-                phone = Phone(adb, device.serial)
-                s = scan(phone)
-                target = changes.Target(phone, s.user, PhoneMemory(s.device_id, s.user))
-                ratings.apply(s.apps, w.ratings)  # before planning: apps rated "keep" are protected
-                steps += changes.plan_recipe(recipe, s, target)
-            return steps
-        w.background("Checking what the recipe would do…", plan, self._confirm_recipe)
-
-    def _confirm_recipe(self, steps):
-        if not steps:
-            QMessageBox.information(self, "Nothing to do", "These phones already match the recipe.")
-            return
-        d = ChecklistDialog("Apply a recipe", "Untick anything you do not want. Uninstalling deletes that app's data, "
-                            "which cannot be undone.", [s.title for s in steps], "Apply", self)
-        if d.exec():
-            self.window_.bulk("Apply recipe", [steps[i] for i in d.chosen()],
-                              lambda s: changes.perform(s.target, s.kind, s.app, set(s.keys)), lambda s: s.title)
-
-    def animations(self):
-        if self.window_.ready():
-            phone, scale = self.window_.phone, self.scale.currentData()
-            self.window_.quick("Applying…", "animations", lambda: actions.set_animation_scale(phone, scale))
-
-    def shot(self):
-        name = datetime.now().strftime("phone-%Y%m%d-%H%M%S.png")
-        target, _ = QFileDialog.getSaveFileName(self, "Save screenshot", name, "PNG (*.png)")
-        if target and self.window_.ready():
-            phone = self.window_.phone
-            self.window_.quick("Taking screenshot…", "screenshot", lambda: actions.screenshot(phone, target))
-
-    def reboot(self):
-        w = self.window_
-        if w.ready() and w.confirm("Restart phone", "Restart this phone now?", [w.phone.serial], "Restart"):
-            phone = w.phone
-            w.quick("Restarting…", "restart", lambda: phone.run("reboot"))

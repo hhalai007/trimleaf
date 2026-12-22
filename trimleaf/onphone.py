@@ -1,4 +1,4 @@
-"""Talks to helper/Looker.java running on the phone.
+"""Talks to the helper (helper/*.java) running on the phone.
 
 Shrinking and measuring photos on the phone means only about 10 KB per photo crosses the cable or
 Wi-Fi, instead of the whole file. Nothing is installed: one small file sits in the phone's temporary
@@ -56,19 +56,62 @@ def _open(serial: str, command: str) -> socket.socket:
     return s
 
 
+_push_lock = threading.Lock()
+
+
+def _put(phone: Phone) -> str:
+    """Make sure the helper is on the phone, and say where."""
+    data = DEX.read_bytes()
+    target = f"/data/local/tmp/ao-looker-{hashlib.sha256(data).hexdigest()[:10]}.dex"
+    with _push_lock:
+        if phone.shell(f"stat -c %s {target} 2>/dev/null", 15).output.strip() != str(len(data)):
+            phone.shell("rm -f /data/local/tmp/ao-looker-*.dex", 15)
+            r = phone.run("push", str(DEX), target, timeout=30)
+            if not r.ok:
+                raise HelperError(r.output.strip())
+    return target
+
+
+class Senses:
+    """Live sensor readings. `lines` blocks, so give it a thread; `close` from elsewhere ends it."""
+
+    def __init__(self, phone: Phone, handles: list[str], every: int = 200):
+        wanted = " ".join(f"{int(h, 16):x}" for h in handles)
+        try:
+            self.socket = _open(phone.serial, f"CLASSPATH={_put(phone)} app_process / Senses {int(every)} {wanted} 2>/dev/null")
+        except OSError as e:
+            raise HelperError(str(e)) from e
+        self.socket.settimeout(12)  # it writes all the time, so silence means trouble
+        self.closed = False
+
+    def lines(self) -> Iterator[dict[int, list[float]]]:
+        rest = b""
+        try:
+            while part := self.socket.recv(1 << 16):
+                *whole, rest = (rest + part).split(b"\n")
+                if whole:  # when we fall behind, only the newest counts
+                    yield {int(h, 16): [float(x) for x in v.split(",")] for h, _, v in
+                           (one.partition(":") for one in whole[-1].decode("ascii").split(";") if one)}
+        except (OSError, ValueError) as e:
+            if not self.closed:
+                raise HelperError("The live readings stopped.") from e
+        if not self.closed:
+            raise HelperError("This phone does not allow live readings.")
+
+    def close(self) -> None:
+        self.closed = True
+        try:
+            self.socket.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.socket.close()
+
+
 class Looker:
     """One running helper. Not shared between threads."""
-    _push_lock = threading.Lock()
 
     def __init__(self, phone: Phone, thumb: int = 256):
-        data = DEX.read_bytes()
-        target = f"/data/local/tmp/ao-looker-{hashlib.sha256(data).hexdigest()[:10]}.dex"
-        with self._push_lock:
-            if phone.shell(f"stat -c %s {target} 2>/dev/null", 15).output.strip() != str(len(data)):
-                phone.shell("rm -f /data/local/tmp/ao-looker-*.dex", 15)
-                r = phone.run("push", str(DEX), target, timeout=30)
-                if not r.ok:
-                    raise HelperError(r.output.strip())
+        target = _put(phone)
         try:
             self.socket = _open(phone.serial, f"CLASSPATH={target} app_process / Looker {thumb} 2>/dev/null")
         except OSError as e:

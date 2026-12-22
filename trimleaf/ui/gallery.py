@@ -13,10 +13,10 @@ from pathlib import Path
 
 from PyQt6.QtCore import QObject, QPointF, QRect, QRectF, QSize, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QColor, QDesktopServices, QFont, QImage, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
-from PyQt6.QtWidgets import (QAbstractScrollArea, QComboBox, QDialog, QHBoxLayout, QLabel, QProgressBar,
+from PyQt6.QtWidgets import (QAbstractScrollArea, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QProgressBar,
                              QSlider, QStackedWidget, QVBoxLayout, QWidget)
 
-from .. import actions, faces, looks, media
+from .. import actions, faces, looks, media, scenes
 from ..adb import HOME, Result
 from ..media import Item, Library, Person
 from ..memory import PhoneMemory
@@ -25,7 +25,7 @@ from ..stream import Streamer
 from . import theme
 from .common import Task, human_size
 from .filework import DateFilter, copy_files, delete_files, years_of
-from .people import FacesDialog, PeopleList, PickPerson, ask_name
+from .people import FacesDialog, PeopleList, PickPerson, ScenesDialog, ThingsList, ask_name
 from .tools import ToolTab
 from .widgets import FlowLayout, button, card, count, label, wrapping
 
@@ -78,7 +78,9 @@ class Previews(QObject):
             while True:
                 with self.wake:
                     while self.running and not self.wanted:
-                        self.wake.wait()
+                        if not self.wake.wait(60) and looker:  # idle: leave nothing running on the phone
+                            looker.close()
+                            looker = None
                     if not self.running:
                         return
                     batch = self.wanted[:10] if self.library.helper_works else \
@@ -623,7 +625,7 @@ def clear_temp():
 
 
 class MediaPage(ToolTab):
-    VIEWS = [("all", "All"), ("people", "People"), ("camera", "Camera"), ("video", "Videos"), ("shots", "Screenshots"), ("whatsapp", "WhatsApp"),
+    VIEWS = [("all", "All"), ("people", "People"), ("things", "Things"), ("camera", "Camera"), ("video", "Videos"), ("shots", "Screenshots"), ("whatsapp", "WhatsApp"),
              ("large", "Large files"),
              ("documents", "Documents and receipts"), ("graphics", "Graphics and memes"), ("similar", "Similar photos"), ("blurry", "Possibly blurry"), ("dark", "Dark or blank")]
     NEEDS_LOOK = ("documents", "graphics", "similar", "blurry", "dark")
@@ -639,6 +641,11 @@ class MediaPage(ToolTab):
         self.person: Person | None = None  # whose photos are shown
         self.people: list[Person] = []
         self.theirs: set[str] = set()
+        self.query = ""
+        self.scenes: scenes.Index | None = None     # what every photo shows; loaded when first needed
+        self.things: dict[str, list] = {}
+        self.results: list[tuple] = []
+        self.searching = 0
         self.found: dict[str, list] = {}
         self.analyzing = self.stop = False
         self.chips = {}
@@ -653,6 +660,12 @@ class MediaPage(ToolTab):
 
         tools = QWidget()
         row = wrapping(tools, FlowLayout(tools, 9, 36))
+        self.search_box = QLineEdit()
+        self.search_box.setPlaceholderText("Search: car, phone, beach…")
+        self.search_box.setFixedWidth(230)
+        self.search_box.setClearButtonEnabled(True)
+        self.search_box.returnPressed.connect(self.search)
+        self.search_box.textChanged.connect(lambda text: self.choose("all") if not text and self.view == "search" else None)
         self.album = QComboBox()
         self.album.setFixedWidth(190)
         self.album.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -676,7 +689,7 @@ class MediaPage(ToolTab):
         self.everyone = button("", self._toggle_everyone, "link")
         self.erase = button("Delete face data…", self.erase_faces, "link",
                             "Deletes all faces, names and groups from this computer. Photos are not touched.")
-        for w in (self.album, self.dates, self.order):
+        for w in (self.search_box, self.album, self.dates, self.order):
             row.addWidget(w)
         for w in (self.look, self.bar, self.info, self.wipe, self.everyone, self.erase):
             row.addWidget(w)
@@ -699,13 +712,17 @@ class MediaPage(ToolTab):
         frame, inner = card(margins=(12, 12, 6, 12))
         self.people_list = PeopleList()
         self.people_list.opened.connect(self.show_person)
+        self.things_list = ThingsList(120)
+        self.things_list.opened.connect(lambda n: self.search(list(scenes.THINGS)[n]))
         self.show_all = False
         self.grid = Grid()
         self.grid.opened.connect(self.open)
         self.grid.ticked.connect(self._selection)
         inner.addWidget(self.grid)
         inner.addWidget(self.people_list)
+        inner.addWidget(self.things_list)
         self.people_list.hide()
+        self.things_list.hide()
         self.box.addWidget(frame, 1)
 
         frame, inner = card("actionbar", (14, 9, 10, 9))
@@ -732,6 +749,7 @@ class MediaPage(ToolTab):
             self.shut()
             self.found, self.looks = {}, {}
             self.people, self.person, self.theirs = [], None, set()
+            self.scenes, self.things, self.results = None, {}, []
             self.grid.ticks.clear()
             self.grid.show_items([])
             return
@@ -778,6 +796,7 @@ class MediaPage(ToolTab):
             if self.previews:
                 self.previews.stop()
             self.library, self.looks, self.people = got
+            self.scenes, self.things, self.results = None, {}, []
             self.person, self.theirs = None, set()
             self.grid.ticks.intersection_update(self.library.items)
             self.previews = self.grid.previews = Previews(self.library)
@@ -833,6 +852,8 @@ class MediaPage(ToolTab):
         self.view = key
         self.person, self.theirs = None, set()
         self.refresh()
+        if key == "things":
+            self._load_scenes()
 
     def _select(self, key, items):
         tests = {"camera": lambda i: i.camera, "video": lambda i: i.video, "shots": lambda i: i.screenshot,
@@ -858,13 +879,16 @@ class MediaPage(ToolTab):
         for key, b in self.chips.items():
             b.setChecked(key == self.view)
         lib, listing = self.library, self.view == "people" and not self.person
-        self.look.setText("Stop" if self.analyzing else "Find faces" if self.view == "people" else "Analyze photos")
+        tiles = self.view == "things"
+        self.look.setText("Stop" if self.analyzing else "Find faces" if self.view == "people" else
+                          "Learn my photos" if self.view in ("things", "search") else "Analyze photos")
         self.who.setVisible(bool(lib and self.person))
         for b in self.edits:
             b.setEnabled(not self.analyzing)
         self.edits[-1].setText("Show again" if self.person and self.person.hidden else "Hide")
         self.people_list.setVisible(bool(lib and listing))
-        self.grid.setVisible(not (lib and listing))
+        self.things_list.setVisible(bool(lib and tiles))
+        self.grid.setVisible(not (lib and (listing or tiles)))
         self.wipe.setVisible(self.view != "people")
         self.erase.setVisible(bool(listing and self.people and not self.analyzing))
         self.everyone.setVisible(False)
@@ -873,13 +897,19 @@ class MediaPage(ToolTab):
         if listing:
             self._list_people()
             return
+        if tiles:
+            self._list_things()
+            return
         here = self._here()
         if self.person:
             here = [i for i in here if i.path in self.theirs]
         allowed, empty = {i.path for i in here}, "Nothing here."
         if self.view in self.NEEDS_LOOK and not self.looks:
             empty = "Click “Analyze photos” to find these. You can keep browsing while it works."
-        if self.view == "similar":
+        if self.view == "search":
+            self.groups = []
+            sections, empty = self._found_sections({(i.path, i.size): i for i in here})
+        elif self.view == "similar":
             groups = [[i for i in g if i.path in allowed]
                       for g in self.found.get("similar", [])]
             self.groups = [g for g in groups if len(g) > 1]
@@ -899,11 +929,88 @@ class MediaPage(ToolTab):
                     items = items[::-1]
             by_month = order != "big" and self.view != "blurry" and len(items) > 12
             sections = self._months(items) if by_month else [("", items)]
-        self.order.setEnabled(self.view not in ("similar", "blurry", "large"))
+        self.order.setEnabled(self.view not in ("similar", "blurry", "large", "search"))
         self.grid.show_items(sections, empty)
         n = len(self.grid.flat)
         self.info.setText(f"{n:,} items, {human_size(sum(i.size for i in self.grid.flat))}" if n else "")
         self._selection()
+
+    # --- what photos show ---
+    def _load_scenes(self, then=None):
+        """Read the measurements off the UI thread; with 50,000 photos that is 130 MB."""
+        library = self.library
+        if not library or self.scenes is not None or not scenes.installed():
+            if then and self.scenes is not None:
+                then()
+            return
+
+        def work(_):
+            index = scenes.Index(library)
+            return index, index.things() if len(index) else {}
+
+        def done(got):
+            if self.library is library:
+                self.scenes, self.things = got
+                self.refresh()
+                if then:
+                    then()
+        self.info.setText("Loading…")
+        Task(work, done, lambda text: self.info.setText(text)).start()
+
+    def _list_things(self):
+        # Cards, posters and screenshots with text on them look a little like everything. Searching still finds them.
+        drawn = set(self.found.get("graphics", ()))
+        items = {(i.path, i.size): i for i in self._here() if i not in drawn and not i.screenshot}
+        tiles, wanted = [], {}
+        for n, name in enumerate(scenes.THINGS):
+            hits = [items[k] for k in self.things.get(name, ()) if k in items]
+            if len(hits) >= 3:
+                tiles.append((n, name, len(hits), hits[0]))
+                wanted[hits[0]] = None
+        covers = self.library.cached(list(wanted))
+        tiles = [Person(n, name, 0, size, covers[i]) for n, name, size, i in sorted(tiles, key=lambda t: -t[2]) if i in covers]
+        self.grid.show_items([])
+        self.things_list.show_people(tiles, "Click “Learn my photos” once. Then you can search them for anything, such as “red car” or “phone on "
+                                     "a table”. It works on this computer only, and you can keep browsing meanwhile."
+                                     if not self.scenes else "Nothing common stands out here. Try the search box.")
+        if not self.analyzing:
+            self.info.setText(f"{len(self.scenes):,} photos can be searched" if self.scenes else "")
+        self.groups = []
+        self._selection()
+
+    def search(self, text: str = ""):
+        """Show the photos that fit some words."""
+        text = " ".join((text or self.search_box.text()).split())
+        if not text or not self.library:
+            return
+        self.search_box.setText(text)
+        self.view, self.query, self.results, self.person, self.theirs = "search", text, [], None, set()
+        self.searching = turn = self.searching + 1
+        self.refresh()
+
+        def run():
+            index, phrase = self.scenes, scenes.THINGS.get(text, text)
+            if turn != self.searching or not index:
+                return
+
+            def done(found):
+                if turn == self.searching and self.view == "search":
+                    self.results = found
+                    self.refresh()
+            self.info.setText("Searching…")
+            Task(lambda _: index.search(phrase), done, lambda e: self.info.setText(e)).start()
+        self._load_scenes(run)
+
+    def _found_sections(self, here: dict):
+        if not self.scenes:
+            return [], "Click “Learn my photos” once, then search for anything. It works on this computer only."
+        hits = [(here[k], score) for k, score in self.results if k in here]
+        best = [i for i, score in hits if score >= scenes.LIKELY]
+        more = [i for i, score in hits if scenes.MAYBE <= score < scenes.LIKELY][:300]
+        if best or more:
+            return [(f"{title} for “{self.query}”", found) for title, found in (("Best matches", best), ("Could also fit", more)) if found], ""
+        closest = [i for i, _ in hits[:24]]
+        return ([(f"Nothing clearly shows “{self.query}”. The closest:", closest)] if closest else []), "Nothing found."
 
     # --- people ---
     def _list_people(self):
@@ -1003,6 +1110,7 @@ class MediaPage(ToolTab):
             self.chosen.setText(f"<b>{len(ticks):,} ticked</b>, {human_size(sum(i.size for i in ticks))}{hidden}")
         else:
             self.chosen.setText("Click a face to see all photos of that person." if self.view == "people" and not self.person
+                                else "Click a tile to see its photos, or type anything in the search box." if self.view == "things"
                                 else "Hover a photo and click the circle to tick it. Click the photo to view it.")
         for b in (self.copy, self.delete, self.untick):
             b.setVisible(bool(ticks))
@@ -1037,7 +1145,10 @@ class MediaPage(ToolTab):
         if not self.library:
             return
         people = self.view == "people"
+        learning = self.view in ("things", "search")
         if people and not faces.installed() and not FacesDialog(self.window_).exec():
+            return
+        if learning and not scenes.installed() and not ScenesDialog(self.window_).exec():
             return
         library, self.stop, self.analyzing = self.library, False, True
         self.look.setText("Stop")
@@ -1048,8 +1159,12 @@ class MediaPage(ToolTab):
 
         def work(emit):
             looked_at = [i for i in items if not i.screenshot] if people else items
-            _, unread = looks.analyze(library, looked_at, lambda done, total: emit(("Step 1 of 2: looked at" if people else
-                                                                                   "Analyzed", done, total)), lambda: self.stop)
+            _, unread = looks.analyze(library, looked_at, lambda done, total: emit(
+                ("Step 1 of 2: looked at" if people else "Preparing" if learning else "Analyzed", done, total)), lambda: self.stop)
+            if learning:
+                if not self.stop:
+                    scenes.index(library, items, lambda what, done, total: emit((what, done, total)), lambda: self.stop)
+                return unread
             if people:
                 if not self.stop:
                     unread = faces.scan(library, items, lambda done, total: emit(("Step 2 of 2: searched", done, total)),
@@ -1062,6 +1177,9 @@ class MediaPage(ToolTab):
             nonlocal began, step
             what, done, total = state
             if what != step:
+                if learning and what.startswith("Taking") and self.library is library:
+                    self.scenes = None  # the quick pass is done: searching works from here on
+                    self._load_scenes(lambda: self.search() if self.view == "search" else None)
                 began, step = time.monotonic(), what
             if not total:
                 self.bar.setRange(0, 0)
@@ -1085,6 +1203,9 @@ class MediaPage(ToolTab):
                 if people:
                     self.people = library.people()
                     self.person, self.theirs = None, set()  # groups may have new numbers
+                if learning:
+                    self.scenes = None
+                    self._load_scenes(lambda: self.search() if self.view == "search" else None)
                 self._sort_out()
                 if text:
                     self.window_.statusBar().showMessage(text, 10000)
@@ -1097,6 +1218,7 @@ class MediaPage(ToolTab):
                 "the phone are not touched.", [str(self.library.file)], "Delete previews"):
             self.library.clear_cache()
             self.looks, self.found = {}, {}
+            self.scenes, self.things, self.results = None, {}, []
             self.refresh()
 
     # --- acting on ticked items ---

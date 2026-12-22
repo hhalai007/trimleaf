@@ -8,9 +8,13 @@ Trimleaf is a Python and Qt (PyQt6) desktop app that runs `adb` commands and rea
 | `parsers.py` | Turns `dumpsys` text into data. Pure functions, no device access |
 | `scanner.py` | Runs the commands of a scan side by side and combines the results |
 | `battery.py` | Matches energy use with behaviour, and picks fixes |
+| `vitals.py` | Live readings, hardware, sensors, storage and daily use |
+| `controls.py` | Settings, switches and commands behind Phone tools |
 | `memory.py` | Saved scans, comparisons, the change journal, before-and-after battery results |
 | `actions.py`, `changes.py` | Everything that changes the phone, with undo and recipes |
 | `media.py`, `onphone.py`, `looks.py` | Photo library, the on-phone helper, photo analysis |
+| `vision.py` | Runs the neural networks with ONNX Runtime |
+| `scenes.py` | Finds photos by what they show |
 | `faces.py` | Finds faces and groups them into people |
 | `stream.py` | Plays videos over a local web server that only this computer can reach |
 | `docs.py` | Finds documents and their versions |
@@ -30,6 +34,9 @@ Copying every photo over Wi-Fi to look at it would take far too long. `helper/Lo
 installed app, only reads media, and ends when the connection closes. If a phone does not allow it, Trimleaf fetches
 pictures instead.
 
+`helper/Senses.java` is in the same file. While the sensor window is open, it listens to the standard sensors and sends
+their newest values five times a second. Both helpers stop by themselves if the connection is lost without notice.
+
 ## Faces
 
 1. YuNet looks for faces in the 256-pixel previews that already exist, doubled in size. This takes milliseconds.
@@ -39,6 +46,13 @@ pictures instead.
    resemblance cannot chain two people together. Two faces in one photo are never the same person.
 
 People you named or corrected keep their faces; later scans only add to them.
+
+## Photo search
+
+CLIP turns pictures and words into 512 numbers each, which are close together when they fit. Trimleaf measures the
+middle of every preview, then its four corners enlarged. A search compares the words with both, and subtracts what fits
+every photo a little. On 1,000 labelled photos this raised the average precision from 0.56 to 0.65. A larger, newer
+model (SigLIP 2) scored 0.52 in the same test, was five times slower and almost three times the size.
 
 ## The compiled helper
 

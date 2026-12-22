@@ -6,7 +6,7 @@ from PyQt6.QtCore import QPointF, QRectF
 from PyQt6.QtGui import QColor, QImage
 from PyQt6.QtWidgets import QApplication
 
-from trimleaf import faces
+from trimleaf import faces, vision
 from trimleaf.faces import Face
 from trimleaf.media import Item, Library, encode
 
@@ -81,10 +81,10 @@ def test_people_are_kept_and_corrected(lib):
 
 def test_models_with_a_wrong_fingerprint_are_refused(tmp_path, monkeypatch):
     import io
-    monkeypatch.setattr(faces, "FOLDER", tmp_path)
+    monkeypatch.setattr(vision, "FOLDER", tmp_path)
     good = hashlib.sha256(b"model").hexdigest()
     monkeypatch.setattr(faces, "MODELS", {"a.onnx": ("https://x/a", good), "b.onnx": ("https://x/b", "0" * 64)})
-    monkeypatch.setattr(faces.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(b"model"))
+    monkeypatch.setattr(vision.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(b"model"))
     with pytest.raises(RuntimeError, match="damaged"):
         faces.download()
     assert [p.name for p in tmp_path.iterdir()] == ["a.onnx"] and not faces.installed()

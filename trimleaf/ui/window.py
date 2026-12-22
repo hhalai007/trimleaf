@@ -32,7 +32,8 @@ from .history import ChangesTab, HistoryTab
 from .table import (ACCESS, ALERTS, APP, BATTERY, INSTALLED, OPENED, PACKAGE, REMOVAL, SIZE, STATUS, AppFilter, AppModel, AppTable, RowDelegate,
                     battery_text, opened_text)
 from .welcome import AboutDialog, AdbDialog, accepted
-from .tools import PhoneTab, RestoreTab, StorageTab
+from .phonetools import PhoneTab
+from .tools import RestoreTab, StorageTab
 from .widgets import PresetBar, button, card, count, icon, label
 
 def scan_and_remember(phone: Phone, emit) -> tuple[Snapshot, PhoneMemory, dict]:
@@ -81,7 +82,7 @@ class Window(QMainWindow):
              ("documents", "Documents", "PDFs, office files and downloads: read them, clear them out"),
              ("storage", "Clean up", "Duplicates, large files and leftovers"),
              ("undo", "Undo and results", "What you changed, and whether it helped"),
-             ("phone", "Phone tools", "Installing, recipes and shortcuts")]
+             ("phone", "Phone tools", "Settings, switches, recording, maintenance and more")]
 
     def _build(self):
         root = QWidget()
@@ -925,7 +926,7 @@ def self_check(report: str) -> int:
     """For the packaged build: load every page and bundled file without a phone, and write what happened."""
     import traceback
     try:
-        import cv2
+        import onnxruntime
         import PyQt6.QtMultimediaWidgets  # noqa: F401
         import PyQt6.QtPdfWidgets  # noqa: F401
 
@@ -937,7 +938,18 @@ def self_check(report: str) -> int:
         window = Window(NoPhone())
         for key in window.pages:
             window.go(key)
-        assert cv2.FaceDetectorYN and cv2.FaceRecognizerSF
+        assert "CPUExecutionProvider" in onnxruntime.get_available_providers()
+        # With the models at hand, use them for real.
+        import numpy as np
+
+        from .. import faces, scenes
+        if faces.installed():
+            assert faces.find(np.zeros((640, 640, 3), np.uint8), .6).shape == (0, 15)
+            assert faces.read(np.zeros((192, 192, 3), np.uint8), np.arange(15.0)).shape == (128,)
+        if scenes.installed():
+            assert abs(float(scenes.meaning("car") @ scenes.meaning("car")) - .3) < .3 and scenes.whole(
+                (ASSETS / "trimleaf.png").read_bytes()).shape == (scenes.SIZE,)
+            assert scenes.closer((ASSETS / "trimleaf.png").read_bytes()).shape == (4, scenes.SIZE)
         assert DEX.stat().st_size > 5000 and not QApplication.windowIcon().isNull()
         assert not window.nav["apps"].icon().isNull()
         text, code = "ok", 0

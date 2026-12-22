@@ -8,20 +8,18 @@ Models: YuNet (MIT) finds faces, SFace (Apache 2.0) tells them apart. Both come 
 """
 from __future__ import annotations
 
-import hashlib
-import os
-import threading
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, NamedTuple
 
 import numpy as np
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QImage, QPainter, QTransform
 
+from . import vision
 from .media import Item, Library, encode
 from .onphone import CROP, HelperError, Looker
-from .paths import HOME
+from .vision import THREADS
 
-FOLDER = HOME / "models"
 _ZOO = "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/"
 MODELS = {  # file: (address, sha256)
     "yunet.onnx": (_ZOO + "face_detection_yunet/face_detection_yunet_2023mar.onnx",
@@ -35,7 +33,6 @@ CLEAR = 40              # pixels; smaller faces may join a person but never star
 SAME = 0.45             # average likeness needed to be one person
 JOIN = 0.47             # likeness needed to join a person that exists
 EDGE = 2048             # largest size a photo is decoded at to cut faces out
-THREADS = max(2, min(8, (os.cpu_count() or 4) - 2))
 
 
 class Face(NamedTuple):
@@ -48,91 +45,113 @@ class Face(NamedTuple):
     jpg: bytes          # the cut-out
 
 
+SIDE = 640                  # the finder's fixed picture size
+PER_ROW = 3                 # cut-outs searched together in one such picture
+# Where the eyes, nose and mouth corners belong in the picture that the reader expects.
+_FACE = np.array([[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366], [41.5493, 92.3655], [70.7299, 92.2041]])
+
+
 def installed() -> bool:
-    return all((FOLDER / name).is_file() for name in MODELS)
+    return vision.installed(MODELS)
 
 
 def download(progress: Callable[[int], None] = lambda done: None) -> None:
-    """Fetch the models (39 MB). Only a file with the expected fingerprint is kept."""
-    FOLDER.mkdir(parents=True, exist_ok=True)
-    done = 0
-    for name, (address, wanted) in MODELS.items():
-        if (FOLDER / name).is_file():
-            continue
-        parts = []
-        with urllib.request.urlopen(address, timeout=60) as r:
-            while part := r.read(1 << 18):
-                parts.append(part)
-                done += len(part)
-                progress(done)
-                if done > 60_000_000:
-                    raise RuntimeError("The download is larger than expected.")
-        data = b"".join(parts)
-        if hashlib.sha256(data).hexdigest() != wanted:
-            raise RuntimeError("The download was damaged or changed. Nothing was saved; please try again.")
-        temporary = FOLDER / (name + ".part")
-        temporary.write_bytes(data)
-        temporary.replace(FOLDER / name)
+    vision.download(MODELS, progress)
 
 
-class Nets:
-    """The two models, one copy per thread: they are not safe to share."""
-    _own = threading.local()
+def find(image: np.ndarray, sure: float) -> np.ndarray:
+    """Faces in a 640 × 640 picture, most certain first: x, y, w, h, five points, certainty."""
+    names = [f"{kind}_{step}" for step in (8, 16, 32) for kind in ("cls", "obj", "bbox", "kps")]
+    out = vision.run("yunet.onnx", image[:, :, ::-1].transpose(2, 0, 1)[None].astype(np.float32), names)
+    found = []
+    for n, step in enumerate((8, 16, 32)):
+        kind, there, box, points = (x[0] for x in out[n * 4:n * 4 + 4])
+        score = np.sqrt(np.clip(kind[:, 0], 0, 1) * np.clip(there[:, 0], 0, 1))
+        keep = np.flatnonzero(score >= sure)
+        row, column = np.divmod(keep, SIDE // step)
+        middle = np.column_stack((column, row))
+        size = np.exp(box[keep, 2:]) * step
+        corner = (middle + box[keep, :2]) * step - size / 2
+        marks = (points[keep] + np.tile(middle, 5)) * step
+        found.append(np.column_stack((corner, size, marks, score[keep])))
+    f = np.concatenate(found)
+    f = f[np.argsort(-f[:, 14])]
+    out = []
+    while len(f):  # keep the most certain of overlapping boxes
+        best, f = f[0], f[1:]
+        out.append(best)
+        low, high = np.maximum(f[:, :2], best[:2]), np.minimum(f[:, :2] + f[:, 2:4], best[:2] + best[2:4])
+        shared = np.prod(np.clip(high - low, 0, None), axis=1)
+        f = f[shared <= 0.3 * (f[:, 2] * f[:, 3] + best[2] * best[3] - shared)]
+    return np.array(out).reshape(-1, 15)
 
-    def __init__(self):
-        os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")
-        try:
-            import cv2
-        except ImportError as e:
-            raise RuntimeError("Face search needs OpenCV: pip install opencv-python-headless") from e
-        self.cv2 = cv2
-        cv2.setNumThreads(1)  # we already use one thread per core
-        self.finder = cv2.FaceDetectorYN.create(str(FOLDER / "yunet.onnx"), "", (256, 256), FIRST, 0.3, 500)
-        self.reader = cv2.FaceRecognizerSF.create(str(FOLDER / "sface.onnx"), "")
 
-    @classmethod
-    def here(cls) -> "Nets":
-        if getattr(cls._own, "folder", None) != FOLDER:
-            cls._own.nets, cls._own.folder = cls(), FOLDER
-        return cls._own.nets
+def read(image: np.ndarray, face: np.ndarray) -> np.ndarray:
+    """The 128 numbers of a face, after turning and scaling it into the expected position."""
+    points = face[4:14].reshape(5, 2)
+    here, there = points.mean(0), _FACE.mean(0)
+    a, b = points - here, _FACE - there
+    u, d, v = np.linalg.svd(b.T @ a / 5)
+    flip = np.diag([1.0, np.sign(np.linalg.det(u) * np.linalg.det(v))])
+    turn, scale = u @ flip @ v, (d * np.diag(flip)).sum() / a.var(0).sum()
+    m = scale * turn
+    move = there - m @ here
+    h, w = image.shape[:2]
+    raw = np.ascontiguousarray(image)
+    whole = QImage(raw.data, w, h, w * 3, QImage.Format.Format_RGB888)
+    face = QImage(112, 112, QImage.Format.Format_RGB888)
+    face.fill(0)
+    p = QPainter(face)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    # Qt counts from the corner of a pixel, the models from its middle.
+    p.setTransform(QTransform.fromTranslate(-.5, -.5) * QTransform(m[0, 0], m[1, 0], m[0, 1], m[1, 1], move[0], move[1])
+                   * QTransform.fromTranslate(.5, .5))
+    p.drawImage(0, 0, whole)
+    p.end()
+    total = vision.pixels(face).astype(np.float32)
+    v = vision.run("sface.onnx", total.transpose(2, 0, 1)[None])[0][0].astype(np.float32)
+    return v / max(1e-9, float(np.linalg.norm(v)))
 
-    def picture(self, raw: bytes):
-        return self.cv2.imdecode(np.frombuffer(raw, np.uint8), self.cv2.IMREAD_COLOR)
 
-    def find(self, image, sure: float) -> np.ndarray:
-        self.finder.setInputSize((image.shape[1], image.shape[0]))
-        self.finder.setScoreThreshold(sure)
-        found = self.finder.detect(image)[1]
-        return found if found is not None else np.zeros((0, 15), np.float32)
+def spots(preview: bytes) -> tuple[list[tuple[float, float, float, float]], int]:
+    """Boxes of likely faces in a small preview, as shares of its size, largest first.
 
-    def spots(self, preview: bytes) -> tuple[list[tuple[float, float, float, float]], int]:
-        """Boxes of likely faces in a small preview, as shares of its size, largest first.
+    Also the photo size (longer edge) at which even the smallest of them fills its cut-out.
+    """
+    image = vision.picture(preview)
+    if image is None:
+        return [], 0
+    w, h = image.width(), image.height()
+    scale = SIDE / max(w, h)  # enlarging the preview finds far more small faces
+    wide, tall = max(1, round(w * scale)), max(1, round(h * scale))
+    canvas = np.zeros((SIDE, SIDE, 3), np.uint8)
+    canvas[:tall, :wide] = vision.part(image, 0, 0, w, h, wide, tall)
+    boxes = [(float(f[0]) / wide, float(f[1]) / tall, float(f[2]) / wide, float(f[3]) / tall)
+             for f in find(canvas, FIRST) if max(f[2], f[3]) >= 8 * scale]
+    boxes = sorted(boxes, key=lambda b: -b[2] * b[3])[:MOST]
+    share = min((max(b[2] * w, b[3] * h) / max(w, h) for b in boxes), default=1)
+    return boxes, int(min(EDGE, max(256, CROP / 1.8 / share)))
 
-        Also the photo size (longer edge) at which even the smallest of them fills its cut-out.
-        """
-        image = self.picture(preview)
-        if image is None:
-            return [], 0
-        h, w = image.shape[:2]
-        # Doubling the preview finds 95% of faces 10 pixels wide, instead of 10%.
-        found = self.find(self.cv2.resize(image, (w * 2, h * 2), interpolation=self.cv2.INTER_LINEAR), FIRST)
-        boxes = [(float(f[0]) / w / 2, float(f[1]) / h / 2, float(f[2]) / w / 2, float(f[3]) / h / 2)
-                 for f in found if max(f[2], f[3]) >= 16]
-        boxes = sorted(boxes, key=lambda b: -b[2] * b[3])[:MOST]
-        share = min((max(b[2] * w, b[3] * h) / max(w, h) for b in boxes), default=1)
-        return boxes, int(min(EDGE, max(256, CROP / 1.8 / share)))
 
-    def study(self, crop: np.ndarray):
-        """The face in the middle of a cut-out: its numbers, and its width as a share of the cut-out."""
-        found = self.find(crop, SURE)
-        side = crop.shape[0]
-        middle = [f for f in found if abs(f[0] + f[2] / 2 - side / 2) < side * .2
-                  and abs(f[1] + f[3] / 2 - side / 2) < side * .2]
-        if not middle:
-            return None
-        f = max(middle, key=lambda f: f[2] * f[3])
-        v = self.reader.feature(self.reader.alignCrop(crop, f))[0].astype(np.float32)
-        return v / max(1e-9, float(np.linalg.norm(v))), float(f[2]) / side
+def study(crops: list[np.ndarray]) -> list[tuple[np.ndarray, float] | None]:
+    """For each square cut-out the face in its middle: its numbers, and its width as a share of the cut-out."""
+    out: list = [None] * len(crops)
+    gap = CROP + 16
+    for at in range(0, len(crops), PER_ROW ** 2):
+        canvas = np.zeros((SIDE, SIDE, 3), np.uint8)
+        group = crops[at:at + PER_ROW ** 2]
+        for n, crop in enumerate(group):
+            y, x = n // PER_ROW * gap, n % PER_ROW * gap
+            canvas[y:y + CROP, x:x + CROP] = crop
+        found = find(canvas, SURE)
+        for n, crop in enumerate(group):
+            corner = np.array([n % PER_ROW * gap, n // PER_ROW * gap])
+            middle = [f for f in found if (np.abs(f[:2] + f[2:4] / 2 - corner - CROP / 2) < CROP * .2).all()]
+            if middle:
+                f = max(middle, key=lambda f: f[2] * f[3]).copy()
+                f[4:14] -= np.tile(corner, 5)
+                out[at + n] = read(crop, f), float(f[2]) / CROP
+    return out
 
 
 # --- grouping ------------------------------------------------------------------------
@@ -239,20 +258,19 @@ def scan(library: Library, items: list[Item], progress: Callable[[int, int], Non
     progress(0, len(todo))
 
     def look(pair):
-        return pair[0], Nets.here().spots(pair[1])
+        return pair[0], spots(pair[1])
 
-    def study(item, boxes, strip, width, height):
-        nets = Nets.here()
-        image = nets.picture(strip)
+    def examine(item, boxes, strip, width, height):
+        image = vision.picture(strip)
         out = []
-        if image is None or image.shape[0] < CROP * len(boxes):
+        if image is None or image.height() < CROP * len(boxes):
             return item, None
-        for n, (x, y, w, h) in enumerate(boxes):
-            crop = image[n * CROP:(n + 1) * CROP].copy()
-            got = nets.study(crop)
+        whole = vision.pixels(image)
+        for n, got in enumerate(study([whole[n * CROP:(n + 1) * CROP] for n in range(len(boxes))])):
             if got:
+                x, y, w, h = boxes[n]
                 real = got[1] * 1.8 * max(w * width, h * height) * min(1, EDGE / max(width, height, 1))
-                jpg = nets.cv2.imencode(".jpg", crop, [nets.cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes()
+                jpg = encode(image.copy(0, n * CROP, CROP, CROP), CROP, 85)
                 out.append(Face(x, y, w, h, real, got[0], jpg))
         return item, out
     try:
@@ -262,9 +280,9 @@ def scan(library: Library, items: list[Item], progress: Callable[[int, int], Non
                     break
                 part = todo[at:at + 400]
                 previews = library.cached(part)
-                spots = {i: s for i, s in pool.map(look, previews.items())}
-                results = {i: [] for i, (boxes, _) in spots.items() if not boxes}
-                left = {i: s for i, s in spots.items() if s[0]}
+                seen_there = dict(pool.map(look, previews.items()))
+                results = {i: [] for i, (boxes, _) in seen_there.items() if not boxes}
+                left = {i: s for i, s in seen_there.items() if s[0]}
                 unread += len(part) - len(previews)
                 jobs = []
 
@@ -288,7 +306,7 @@ def scan(library: Library, items: list[Item], progress: Callable[[int, int], Non
                             boxes, edge = left.pop(i)
                             strip, width, height = _cut_here(library, i, boxes, edge)
                             if strip:
-                                jobs.append(pool.submit(study, i, boxes, strip, width, height))
+                                jobs.append(pool.submit(examine, i, boxes, strip, width, height))
                             else:
                                 unread += 1
                         break
@@ -299,7 +317,7 @@ def scan(library: Library, items: list[Item], progress: Callable[[int, int], Non
                         for i, strip, info in looker.run(list(left), stopped, kinds=kinds):
                             boxes, _ = left.pop(i)
                             if info:
-                                jobs.append(pool.submit(study, i, boxes, strip, info.width, info.height))
+                                jobs.append(pool.submit(examine, i, boxes, strip, info.width, info.height))
                             else:
                                 unread += 1
                     except HelperError as e:
@@ -330,16 +348,16 @@ def _cut_here(library: Library, item: Item, boxes, edge: int):
     image = library.fetch([item], edge).get(item)
     if image is None:
         return b"", 0, 0
-    cv2 = Nets.here().cv2
-    full = Nets.here().picture(encode(image, edge, 92))
-    height, width = full.shape[:2]
-    strip = []
-    for x, y, w, h in boxes:
-        side = max(4, 1.8 * max(w * width, h * height))
-        centre = ((x + w / 2) * width, (y + h / 2) * height)
-        crop = cv2.getRectSubPix(full, (round(side), round(side)), centre)
-        strip.append(cv2.resize(crop, (CROP, CROP), interpolation=cv2.INTER_AREA if side > CROP else cv2.INTER_LINEAR))
-    return cv2.imencode(".jpg", np.vstack(strip), [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes(), width, height
+    width, height = image.width(), image.height()
+    strip = QImage(CROP, CROP * len(boxes), QImage.Format.Format_RGB888)
+    p = QPainter(strip)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    for n, (x, y, w, h) in enumerate(boxes):
+        side = max(4, round(1.8 * max(w * width, h * height)))
+        cut = image.copy(round((x + w / 2) * width - side / 2), round((y + h / 2) * height - side / 2), side, side)
+        p.drawImage(0, n * CROP, cut.scaled(CROP, CROP, transformMode=Qt.TransformationMode.SmoothTransformation))
+    p.end()
+    return encode(strip, CROP * len(boxes), 90), width, height
 
 
 # --- people --------------------------------------------------------------------------

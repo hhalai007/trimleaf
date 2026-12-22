@@ -1,4 +1,4 @@
-"""Rebuild trimleaf/looker.dex from Looker.java. Only needed after changing it.
+"""Rebuild trimleaf/looker.dex from the Java files here. Only needed after changing it.
 
 Needs a JDK (javac and java) and an Android SDK with build-tools and a platform.
 """
@@ -20,7 +20,7 @@ def newest(folder):
 platform, tools = newest(sdk / "platforms") / "android.jar", newest(sdk / "build-tools")
 with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([shutil.which("javac"), "--release", "11", "-nowarn", "-cp", str(platform), "-d", tmp,
-                    str(here / "Looker.java")], check=True)
+                    *map(str, here.glob("*.java"))], check=True)
     classes = [str(p) for p in Path(tmp).glob("*.class")]
     subprocess.run([shutil.which("java"), "-cp", str(tools / "lib/d8.jar"), "com.android.tools.r8.D8", "--release",
                     "--min-api", "27", "--lib", str(platform), "--output", tmp + "/out.zip", *classes], check=True)
