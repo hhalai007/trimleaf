@@ -86,6 +86,12 @@ python -m trimleaf
 Bug reports are very welcome, above all from phone models it has not met. See [Contributing](CONTRIBUTING.md). For
 security problems, see [Security](SECURITY.md).
 
+## Support this project
+
+Trimleaf is free, and every feature stays free. If it saved you time, you can support the work on
+[Patreon](https://www.patreon.com/halai007). It pays for fixing bugs, testing on more phones and building new features.
+A star or a good bug report helps too.
+
 ## Licence and thanks
 
 [GPL-3.0-or-later](LICENSE). System app ratings come from
