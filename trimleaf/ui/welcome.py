@@ -6,7 +6,7 @@ from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QVBoxLayout
 
 from .. import platform_tools
-from ..about import DISCLAIMER, DISCLAIMER_VERSION, REPO, VERSION
+from ..about import DISCLAIMER, DISCLAIMER_VERSION, REPO, SUPPORT, VERSION
 from ..paths import ASSETS, HOME
 from . import theme
 from .common import Task
@@ -115,6 +115,7 @@ class AboutDialog(QDialog):
         box.setSpacing(14)
         box.addLayout(_head(f"Trimleaf {VERSION}", "Tidy up your Android phone from your PC."))
         text = label(f"Free software under the GNU GPL, version 3. <a href='{REPO}'>Source code, help and new versions</a>."
+                     f"<br>Every feature is free. <a href='{SUPPORT}'>Support the work on Patreon</a>."
                      "<br>Ratings for system apps come from Universal Android Debloater Next Generation (GPL-3.0). "
                      f"Built with Python, Qt and NumPy.<br><br>Your scans, previews and history stay on this computer, in"
                      f"<br><code>{HOME}</code>", "", True)

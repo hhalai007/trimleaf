@@ -5,6 +5,7 @@
 - [Apps](#apps)
 - [Battery](#battery)
 - [Photos and videos](#photos-and-videos)
+- [People](#people)
 - [Documents and clean up](#documents-and-clean-up)
 - [Undo, results and recipes](#undo-results-and-recipes)
 - [Limits worth knowing](#limits-worth-knowing)
@@ -50,6 +51,25 @@ it was measured with. You can stop and continue any time.
 
 Deleted photos do **not** go to the phone's trash. When unsure, tick *Copy each one to this computer first*. If an app
 syncs your photos, its online copy may be deleted too.
+
+## People
+
+Under **Photos and videos**, choose **People** and click **Find faces**. The first time, it downloads two free models
+(39 MB). Then it works in two steps: look at photos not analyzed yet, and search them for faces. The second step handled
+about 70 photos a second on the phone it was measured with. It covers the folder and dates you have chosen, skips
+screenshots and videos, and can be stopped and continued.
+
+- **Click a face** to see all photos of that person. Folder, date, copy and delete work as usual.
+- **In the viewer,** faces are marked. Click one to jump to that person.
+- **Name…** labels a person. Giving two groups the same name joins them, and so does **Same person as…**.
+- **Ticked are not this person** takes wrong photos out. They stay out.
+- People in only one or two photos are behind the **Show more** link.
+- **Delete face data…** removes every face, name and group from this computer.
+
+**How good is it?** On 600 faces of public figures, in made-up photos where most faces were small, it found 97%, mixed
+no two people, and kept 98% of each person's photos together. Expect less with children, relatives who look alike,
+people photographed years apart, and turned or covered faces. Recognition can also be less accurate for some groups of
+people than others. It prefers splitting one person into two groups over mixing two people. Check before deleting.
 
 ## Documents and clean up
 

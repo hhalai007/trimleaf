@@ -21,5 +21,7 @@ a = Analysis([str(root / "packaging/launch.py")], pathex=[str(root)],
                     (str(root / "LICENSE"), "."), (str(root / "THIRD_PARTY.md"), ".")],
              hiddenimports=["PyQt6.QtMultimedia", "PyQt6.QtMultimediaWidgets", "PyQt6.QtPdf", "PyQt6.QtPdfWidgets"],
              excludes=["tkinter", "PIL", "matplotlib", "scipy", "pandas", "pytest", "IPython", "PyQt5", "PySide6"])
+# OpenCV's video part (30 MB) is not used.
+a.binaries = [b for b in a.binaries if "opencv_videoio_ffmpeg" not in b[0]]
 exe = EXE(PYZ(a.pure), a.scripts, a.binaries, a.datas, name="Trimleaf", console=False, upx=False,
           icon=str(root / "trimleaf/assets/trimleaf.ico"), version=info)

@@ -52,6 +52,9 @@ class DateFilter(QWidget):
         self.pick.setCurrentIndex(found)
         self.pick.blockSignals(False)
 
+    def reset(self):
+        self.pick.setCurrentIndex(0)
+
     def _picked(self, *_, quiet=False):
         custom = self.pick.currentData() == ("custom",)
         for w in (self.start, self.dash, self.end):

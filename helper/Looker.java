@@ -1,6 +1,9 @@
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Matrix;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.media.ExifInterface;
 import android.media.MediaDataSource;
 import android.media.MediaMetadataRetriever;
@@ -28,10 +31,12 @@ import java.util.concurrent.Semaphore;
  * In:  "id TAB kind TAB path" lines; kind i = image, v = video.
  * Out: "id length h1 h2 sharp light contrast paper text flat colour camera width height\n" and a small JPEG.
  * Length 0 = unreadable.
+ * Kind "f<edge>:<x,y,w,h;...>" instead cuts out faces: boxes in 1/10000 of the upright photo, which is decoded
+ * at about <edge> pixels. The answer is one JPEG with the square cut-outs below each other, and zeros as measures.
  * Ends as soon as its input closes. The measures must match looks.py.
  */
 public class Looker {
-    static final int WORK = 512;
+    static final int WORK = 512, CROP = 192;
     static int thumb = 256;
     static OutputStream out;
 
@@ -65,7 +70,14 @@ public class Looker {
         byte[] jpg = new byte[0];
         try {
             int[] size = new int[3];  // width, height, taken by a camera
-            Bitmap b = kind.equals("v") ? video(path) : image(path, size);
+            if (kind.startsWith("f")) {
+                jpg = faces(path, kind.substring(1), size);
+                if (jpg.length > 0)
+                    head = id + " " + jpg.length + " 0 0 0 0 0 0 0 0 0 0 " + size[0] + " " + size[1] + "\n";
+                send(head, jpg);
+                return;
+            }
+            Bitmap b = kind.equals("v") ? video(path) : image(path, size, WORK);
             if (b != null) {
                 b = fit(b, WORK);
                 String look = look(b);
@@ -76,7 +88,46 @@ public class Looker {
             }
         } catch (Throwable t) {
             jpg = new byte[0];
+            head = id + " 0 0 0 0 0 0 0 0 0 0 0 0 0\n";
         }
+        send(head, jpg);
+    }
+
+    static byte[] faces(String path, String what, int[] size) throws Exception {
+        String[] parts = what.split(":", 2);
+        Bitmap b = image(path, size, Integer.parseInt(parts[0]));
+        if (b == null) return new byte[0];
+        String[] boxes = parts[1].split(";");
+        Bitmap strip = Bitmap.createBitmap(CROP, CROP * boxes.length, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(strip);
+        canvas.drawColor(0xff808080);
+        Paint smooth = new Paint(Paint.FILTER_BITMAP_FLAG);
+        for (int n = 0; n < boxes.length; n++) {
+            String[] f = boxes[n].split(",");
+            float w = Integer.parseInt(f[2]) / 10000f * b.getWidth(), h = Integer.parseInt(f[3]) / 10000f * b.getHeight();
+            float side = Math.max(4, 1.8f * Math.max(w, h));
+            float left = Integer.parseInt(f[0]) / 10000f * b.getWidth() + w / 2 - side / 2;
+            float top = Integer.parseInt(f[1]) / 10000f * b.getHeight() + h / 2 - side / 2;
+            int x0 = Math.max(0, (int) left), y0 = Math.max(0, (int) top);
+            int x1 = Math.min(b.getWidth(), (int) Math.ceil(left + side)), y1 = Math.min(b.getHeight(), (int) Math.ceil(top + side));
+            if (x1 <= x0 || y1 <= y0) continue;
+            Bitmap c = Bitmap.createBitmap(b, x0, y0, x1 - x0, y1 - y0);
+            float scale = CROP / side;
+            RectF to = new RectF((x0 - left) * scale, n * CROP + (y0 - top) * scale, (x1 - left) * scale, n * CROP + (y1 - top) * scale);
+            // Halve first: shrinking a large face in one step would leave jagged edges.
+            while (c.getWidth() > 2 * to.width() && c.getWidth() > 1 && c.getHeight() > 1)
+                c = Bitmap.createScaledBitmap(c, c.getWidth() / 2, c.getHeight() / 2, true);
+            canvas.save();
+            canvas.clipRect(0, n * CROP, CROP, (n + 1) * CROP);
+            canvas.drawBitmap(c, null, to, smooth);
+            canvas.restore();
+        }
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream(1 << 14);
+        strip.compress(Bitmap.CompressFormat.JPEG, 88, bytes);
+        return bytes.toByteArray();
+    }
+
+    static void send(String head, byte[] jpg) {
         try {
             synchronized (out) {
                 out.write(head.getBytes("US-ASCII"));
@@ -88,7 +139,7 @@ public class Looker {
         }
     }
 
-    static Bitmap image(String path, int[] size) throws Exception {
+    static Bitmap image(String path, int[] size, int work) throws Exception {
         BitmapFactory.Options o = new BitmapFactory.Options();
         o.inJustDecodeBounds = true;
         BitmapFactory.decodeFile(path, o);
@@ -98,8 +149,8 @@ public class Looker {
         size[1] = o.outHeight;
         o.inJustDecodeBounds = false;
         o.inSampleSize = 1;
-        // A little under WORK is fine, and lets a 4000-pixel photo decode at 1/8 instead of 1/4.
-        while (most / (o.inSampleSize * 2) >= WORK * 7 / 8) o.inSampleSize *= 2;
+        // A little under the wanted size is fine, and lets a 4000-pixel photo decode at 1/8 instead of 1/4.
+        while (most / (o.inSampleSize * 2) >= work * 7 / 8) o.inSampleSize *= 2;
         Bitmap b = BitmapFactory.decodeFile(path, o);
         String type = o.outMimeType == null ? "" : o.outMimeType;
         if (b == null || !(type.equals("image/jpeg") || type.startsWith("image/hei"))) return b;

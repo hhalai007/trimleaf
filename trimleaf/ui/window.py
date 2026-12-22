@@ -925,6 +925,7 @@ def self_check(report: str) -> int:
     """For the packaged build: load every page and bundled file without a phone, and write what happened."""
     import traceback
     try:
+        import cv2
         import PyQt6.QtMultimediaWidgets  # noqa: F401
         import PyQt6.QtPdfWidgets  # noqa: F401
 
@@ -936,6 +937,7 @@ def self_check(report: str) -> int:
         window = Window(NoPhone())
         for key in window.pages:
             window.go(key)
+        assert cv2.FaceDetectorYN and cv2.FaceRecognizerSF
         assert DEX.stat().st_size > 5000 and not QApplication.windowIcon().isNull()
         assert not window.nav["apps"].icon().isNull()
         text, code = "ok", 0

@@ -16,15 +16,16 @@ from PyQt6.QtGui import QColor, QDesktopServices, QFont, QImage, QPainter, QPain
 from PyQt6.QtWidgets import (QAbstractScrollArea, QComboBox, QDialog, QHBoxLayout, QLabel, QProgressBar,
                              QSlider, QStackedWidget, QVBoxLayout, QWidget)
 
-from .. import actions, looks, media
+from .. import actions, faces, looks, media
 from ..adb import HOME, Result
-from ..media import Item, Library
+from ..media import Item, Library, Person
 from ..memory import PhoneMemory
 from ..onphone import HelperError
 from ..stream import Streamer
 from . import theme
 from .common import Task, human_size
 from .filework import DateFilter, copy_files, delete_files, years_of
+from .people import FacesDialog, PeopleList, PickPerson, ask_name
 from .tools import ToolTab
 from .widgets import FlowLayout, button, card, count, label, wrapping
 
@@ -349,10 +350,14 @@ class Grid(QAbstractScrollArea):
 
 
 class Picture(QWidget):
-    """Fits the picture; the wheel zooms, dragging moves."""
+    """Fits the picture; the wheel zooms, dragging moves. Faces can be marked and clicked."""
+    face = pyqtSignal(int)  # a person's id
 
     def __init__(self):
         super().__init__()
+        self.faces: list[tuple] = []  # x, y, w, h as shares of the picture, person, name
+        self.pressed_at = QPointF()
+        self.setMouseTracking(True)
         self.pix, self.zoom, self.shift, self.grab_at = QPixmap(), 1.0, QPointF(), None
 
     def show_image(self, image: QImage | None, keep_view=False):
@@ -367,10 +372,36 @@ class Picture(QWidget):
         if self.pix.isNull():
             return
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        area = self.area()
+        p.drawPixmap(area, self.pix, QRectF(self.pix.rect()))
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        for box, (*_, person, name) in zip(self.boxes(area), self.faces):
+            p.setPen(QPen(QColor(0, 0, 0, 120), 4))
+            p.drawRoundedRect(box, 8, 8)
+            p.setPen(QPen(QColor("#ffffff" if person else "#a0a0a0"), 2))
+            p.drawRoundedRect(box, 8, 8)
+            if name:
+                wide = p.fontMetrics().horizontalAdvance(name) + 14
+                tag = QRectF(box.center().x() - wide / 2, box.bottom() + 5, wide, 22)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(0, 0, 0, 170))
+                p.drawRoundedRect(tag, 6, 6)
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.setPen(QColor("#ffffff"))
+                p.drawText(tag, Qt.AlignmentFlag.AlignCenter, name)
+
+    def area(self) -> QRectF:
         size = QSize(self.pix.size()).scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
         w, h = size.width() * self.zoom, size.height() * self.zoom
-        p.drawPixmap(QRectF((self.width() - w) / 2 + self.shift.x(), (self.height() - h) / 2 + self.shift.y(), w, h),
-                     self.pix, QRectF(self.pix.rect()))
+        return QRectF((self.width() - w) / 2 + self.shift.x(), (self.height() - h) / 2 + self.shift.y(), w, h)
+
+    def boxes(self, area: QRectF) -> list[QRectF]:
+        return [QRectF(area.x() + x * area.width(), area.y() + y * area.height(), w * area.width(), h * area.height())
+                for x, y, w, h, *_ in self.faces]
+
+    def person_at(self, at: QPointF) -> int | None:
+        hits = [(b.width(), f[4]) for b, f in zip(self.boxes(self.area()), self.faces) if b.contains(at) and f[4]]
+        return min(hits)[1] if hits and not self.pix.isNull() else None
 
     def wheelEvent(self, e):
         old = self.zoom
@@ -380,15 +411,19 @@ class Picture(QWidget):
         self.update()
 
     def mousePressEvent(self, e):
-        self.grab_at = e.position() - self.shift
+        self.grab_at, self.pressed_at = e.position() - self.shift, e.position()
 
     def mouseMoveEvent(self, e):
+        self.setCursor(Qt.CursorShape.PointingHandCursor if self.person_at(e.position()) else Qt.CursorShape.ArrowCursor)
         if self.grab_at is not None and self.zoom > 1:
             self.shift = e.position() - self.grab_at
             self.update()
 
-    def mouseReleaseEvent(self, _):
+    def mouseReleaseEvent(self, e):
         self.grab_at = None
+        person = self.person_at(e.position())
+        if person and (e.position() - self.pressed_at).manhattanLength() < 6:
+            self.face.emit(person)
 
 
 class Viewer(QDialog):
@@ -401,6 +436,8 @@ class Viewer(QDialog):
         from PyQt6.QtMultimediaWidgets import QVideoWidget
         self.library, self.streamer, self.items, self.index = library, streamer, items, index
         self.ticks, self.previews, self.changed = ticks, previews, False
+        self.person: int | None = None  # set when a face was clicked
+        self.marks: list[tuple] = []
         self.setWindowTitle("Viewer")
         self.resize(1100, 780)
         box = QVBoxLayout(self)
@@ -444,8 +481,12 @@ class Viewer(QDialog):
         row.addLayout(words, 1)
         self.tick = button("Tick", self._tick)
         self.tick.setVisible(ticks is not None)
+        self.mark = button("Faces", self._mark, "", "Mark faces. Click one to see all photos of that person.")
+        self.mark.setCheckable(True)
+        self.mark.setChecked(theme.load_settings().get("mark_faces", True))
+        self.picture.face.connect(self._face)
         self.back, self.next = button("Previous", lambda: self.step(-1)), button("Next", lambda: self.step(1))
-        for b in (self.tick, button("Open in another app", self._external), self.back, self.next):
+        for b in (self.mark, self.tick, button("Open in another app", self._external), self.back, self.next):
             b.setAutoDefault(False)
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             row.addWidget(b)
@@ -470,6 +511,10 @@ class Viewer(QDialog):
         self.back.setEnabled(self.index > 0)
         self.next.setEnabled(self.index < len(self.items) - 1)
         self._name_tick()
+        self.marks = [] if i.video else self.library.faces_in(i)
+        self.mark.setVisible(bool(self.marks))
+        self.mark.setText("Hide faces" if self.mark.isChecked() else "Show faces")
+        self.picture.faces = self.marks if self.mark.isChecked() else []
         self.facts = "   ·   ".join(x for x in (
             f"{i.when:%d %b %Y, %H:%M}" if i.when else "", i.folder, human_size(i.size),
             f"{i.width} × {i.height}" if i.width else "", f"{self.index + 1:,} of {len(self.items):,}") if x)
@@ -502,6 +547,16 @@ class Viewer(QDialog):
             self.note.setText(self.facts + (f"   ·   {remark}" if remark else "") if image else
                               "This picture could not be loaded.")
         Task(load, done, lambda text: self.note.setText(text)).start()
+
+    def _mark(self):
+        theme.save_settings(mark_faces=self.mark.isChecked())
+        self.mark.setText("Hide faces" if self.mark.isChecked() else "Show faces")
+        self.picture.faces = self.marks if self.mark.isChecked() else []
+        self.picture.update()
+
+    def _face(self, person: int):
+        self.person = person
+        self.accept()
 
     def step(self, by: int):
         n = self.index + by
@@ -568,7 +623,7 @@ def clear_temp():
 
 
 class MediaPage(ToolTab):
-    VIEWS = [("all", "All"), ("camera", "Camera"), ("video", "Videos"), ("shots", "Screenshots"), ("whatsapp", "WhatsApp"),
+    VIEWS = [("all", "All"), ("people", "People"), ("camera", "Camera"), ("video", "Videos"), ("shots", "Screenshots"), ("whatsapp", "WhatsApp"),
              ("large", "Large files"),
              ("documents", "Documents and receipts"), ("graphics", "Graphics and memes"), ("similar", "Similar photos"), ("blurry", "Possibly blurry"), ("dark", "Dark or blank")]
     NEEDS_LOOK = ("documents", "graphics", "similar", "blurry", "dark")
@@ -581,6 +636,9 @@ class MediaPage(ToolTab):
         self.opened_for = self.loading_for = None
         self.waiting: list = []
         self.view, self.groups, self.looks = "all", [], {}
+        self.person: Person | None = None  # whose photos are shown
+        self.people: list[Person] = []
+        self.theirs: set[str] = set()
         self.found: dict[str, list] = {}
         self.analyzing = self.stop = False
         self.chips = {}
@@ -615,17 +673,39 @@ class MediaPage(ToolTab):
                            "Runs on the phone and this computer; nothing is uploaded.")
         self.wipe = button("Forget saved previews", self.forget, "link",
                            "Previews and results are kept in data/media on this computer")
+        self.everyone = button("", self._toggle_everyone, "link")
+        self.erase = button("Delete face data…", self.erase_faces, "link",
+                            "Deletes all faces, names and groups from this computer. Photos are not touched.")
         for w in (self.album, self.dates, self.order):
             row.addWidget(w)
-        for w in (self.look, self.bar, self.info, self.wipe):
+        for w in (self.look, self.bar, self.info, self.wipe, self.everyone, self.erase):
             row.addWidget(w)
         self.box.addWidget(tools)
 
+        self.who = QWidget()
+        row = wrapping(self.who, FlowLayout(self.who, 9, 36))
+        self.face, self.called = label(), label("", "h2")
+        # Changing groups while faces are being sorted would be overwritten, so these wait.
+        self.edits = [button("Name…", self.name_person), button("Same person as…", self.merge_person, "",
+                                                             "Join this person with another group of the same person"),
+                      button("Ticked are not this person", self.not_person, "", "Take the ticked photos out of this person"),
+                      button("Hide", self.hide_person, "", "Do not show this person in the list")]
+        for w in (button("All people", lambda: self.show_person(None), "", "Back to everyone"), self.face, self.called,
+                  *self.edits):
+            row.addWidget(w)
+        self.box.addWidget(self.who)
+        self.who.hide()
+
         frame, inner = card(margins=(12, 12, 6, 12))
+        self.people_list = PeopleList()
+        self.people_list.opened.connect(self.show_person)
+        self.show_all = False
         self.grid = Grid()
         self.grid.opened.connect(self.open)
         self.grid.ticked.connect(self._selection)
         inner.addWidget(self.grid)
+        inner.addWidget(self.people_list)
+        self.people_list.hide()
         self.box.addWidget(frame, 1)
 
         frame, inner = card("actionbar", (14, 9, 10, 9))
@@ -651,6 +731,7 @@ class MediaPage(ToolTab):
         if not w.snapshot:
             self.shut()
             self.found, self.looks = {}, {}
+            self.people, self.person, self.theirs = [], None, set()
             self.grid.ticks.clear()
             self.grid.show_items([])
             return
@@ -689,14 +770,15 @@ class MediaPage(ToolTab):
 
         def work(_):
             library = Library(phone, user, folder).load()
-            return library, library.looks()
+            return library, library.looks(), library.people()
 
         def done(got):
             if self.loading_for != key:
                 return  # another phone was chosen meanwhile
             if self.previews:
                 self.previews.stop()
-            self.library, self.looks = got
+            self.library, self.looks, self.people = got
+            self.person, self.theirs = None, set()
             self.grid.ticks.intersection_update(self.library.items)
             self.previews = self.grid.previews = Previews(self.library)
             self.previews.arrived.connect(self.grid.viewport().update)
@@ -749,6 +831,7 @@ class MediaPage(ToolTab):
         if self.previews:
             self.previews.failed.clear()  # give them another chance
         self.view = key
+        self.person, self.theirs = None, set()
         self.refresh()
 
     def _select(self, key, items):
@@ -774,10 +857,25 @@ class MediaPage(ToolTab):
     def refresh(self):
         for key, b in self.chips.items():
             b.setChecked(key == self.view)
-        lib = self.library
+        lib, listing = self.library, self.view == "people" and not self.person
+        self.look.setText("Stop" if self.analyzing else "Find faces" if self.view == "people" else "Analyze photos")
+        self.who.setVisible(bool(lib and self.person))
+        for b in self.edits:
+            b.setEnabled(not self.analyzing)
+        self.edits[-1].setText("Show again" if self.person and self.person.hidden else "Hide")
+        self.people_list.setVisible(bool(lib and listing))
+        self.grid.setVisible(not (lib and listing))
+        self.wipe.setVisible(self.view != "people")
+        self.erase.setVisible(bool(listing and self.people and not self.analyzing))
+        self.everyone.setVisible(False)
         if not lib:
             return
+        if listing:
+            self._list_people()
+            return
         here = self._here()
+        if self.person:
+            here = [i for i in here if i.path in self.theirs]
         allowed, empty = {i.path for i in here}, "Nothing here."
         if self.view in self.NEEDS_LOOK and not self.looks:
             empty = "Click “Analyze photos” to find these. You can keep browsing while it works."
@@ -807,6 +905,96 @@ class MediaPage(ToolTab):
         self.info.setText(f"{n:,} items, {human_size(sum(i.size for i in self.grid.flat))}" if n else "")
         self._selection()
 
+    # --- people ---
+    def _list_people(self):
+        shown, few = [], 0
+        for p in self.people:
+            if self.show_all or p.name and not p.hidden or p.photos >= 3 and not p.hidden:
+                shown.append(p)
+            else:
+                few += 1
+        self.grid.show_items([])
+        self.people_list.show_people(shown, "" if self.people else
+                                     "Click “Find faces” to sort your photos by person. It works on this computer only, and "
+                                     "you can keep browsing meanwhile.")
+        if not self.analyzing:
+            self.info.setText(f"{count(len(shown), 'person', 'people')}" if shown else "")
+        self.everyone.setText("Show fewer" if self.show_all else f"Show {few:,} more: hidden, or in only one or two photos")
+        self.everyone.setVisible(bool(few or self.show_all))
+        self.groups = []
+        self._selection()
+
+    def _toggle_everyone(self):
+        self.show_all = not self.show_all
+        self.refresh()
+
+    def show_person(self, person: int | None):
+        """Show all photos of one person, or everyone when None."""
+        if not self.library:
+            return
+        if self.view != "people":  # came from a face in the viewer: look through everything
+            for box in (self.album, self.dates):
+                box.blockSignals(True)
+            self.album.setCurrentIndex(0)
+            self.dates.reset()
+            for box in (self.album, self.dates):
+                box.blockSignals(False)
+        self.view = "people"
+        self.person = next((p for p in self.people if p.id == person), None)
+        self.theirs = self.library.paths_of(person) if self.person else set()
+        if self.person:
+            self.face.setPixmap(PeopleList.round(self.person.jpg, 34, self.devicePixelRatioF()))
+            self.called.setText(self.person.name or "No name yet")
+        self.refresh()
+
+    def _people_changed(self, show: int | None):
+        self.people = self.library.people()
+        self.show_person(show)
+
+    def name_person(self):
+        name = ask_name(self.window_, self.person, [p.name for p in self.people if p.name])
+        if name is None:
+            return
+        same = next((p for p in self.people if name and p.name.casefold() == name.casefold() and p.id != self.person.id), None)
+        if same:
+            self._merge(same)
+            return
+        self.library.name_person(self.person.id, name)
+        self._people_changed(self.person.id)
+
+    def merge_person(self):
+        pick = PickPerson([p for p in self.people if p.id != self.person.id], self.window_)
+        if pick.exec() and pick.chosen:
+            self._merge(next(p for p in self.people if p.id == pick.chosen))
+
+    def _merge(self, other: Person):
+        mine = self.person
+        if self.window_.confirm("Same person", f"Put these together as one person? {mine.photos + other.photos:,} photos in all. "
+                                "This cannot be split again in one step.",
+                                [f"{p.name or 'No name'}: {count(p.photos, 'photo')}" for p in (mine, other)], "They are the same"):
+            self.library.merge_people(mine.id, other.id)
+            self._people_changed(mine.id)
+
+    def not_person(self):
+        wrong = [i.path for i in self.grid.ticks if i.path in self.theirs]
+        if not wrong:
+            self.window_.statusBar().showMessage("Tick the photos that do not show this person first.", 8000)
+            return
+        self.library.not_person(self.person.id, wrong)
+        self.grid.tick([i for i in self.grid.ticks if i.path in self.theirs], False)
+        self._people_changed(self.person.id)
+
+    def hide_person(self):
+        self.library.hide_person(self.person.id, not self.person.hidden)
+        self._people_changed(None)
+
+    def erase_faces(self):
+        if not self.analyzing and self.window_.confirm(
+                "Delete face data", "Delete all faces, names and groups from this computer? Photos on the phone are not "
+                "touched.", [count(len(self.people), "person", "people")], "Delete face data"):
+            self.library.clear_faces()
+            self._people_changed(None)
+
     def _selection(self):
         ticks = self.grid.ticks
         if ticks:
@@ -814,7 +1002,8 @@ class MediaPage(ToolTab):
             hidden = f"   ({len(ticks) - shown:,} not in this view)" if shown < len(ticks) else ""
             self.chosen.setText(f"<b>{len(ticks):,} ticked</b>, {human_size(sum(i.size for i in ticks))}{hidden}")
         else:
-            self.chosen.setText("Hover a photo and click the circle to tick it. Click the photo to view it.")
+            self.chosen.setText("Click a face to see all photos of that person." if self.view == "people" and not self.person
+                                else "Hover a photo and click the circle to tick it. Click the photo to view it.")
         for b in (self.copy, self.delete, self.untick):
             b.setVisible(bool(ticks))
         self.best.setVisible(bool(self.groups))
@@ -832,7 +1021,11 @@ class MediaPage(ToolTab):
 
     def show_viewer(self, items, index, ticks=None):
         self.streamer = self.streamer or Streamer()
-        Viewer(self.library, self.streamer, items, index, ticks, self.previews, self.window_).exec()
+        viewer = Viewer(self.library, self.streamer, items, index, ticks, self.previews, self.window_)
+        viewer.exec()
+        if viewer.person:
+            self.window_.go("media")
+            self.show_person(viewer.person)
 
     # --- analyzer ---
     def toggle_analysis(self):
@@ -843,33 +1036,55 @@ class MediaPage(ToolTab):
             return
         if not self.library:
             return
+        people = self.view == "people"
+        if people and not faces.installed() and not FacesDialog(self.window_).exec():
+            return
         library, self.stop, self.analyzing = self.library, False, True
         self.look.setText("Stop")
         self.bar.setRange(0, 0)
         self.bar.show()
-        items, began = self._here(), time.monotonic()
+        items, began, step = self._here(), time.monotonic(), "Analyzed"
+        self.refresh()
 
         def work(emit):
-            _, unread = looks.analyze(library, items, lambda done, total: emit((done, total)), lambda: self.stop)
+            looked_at = [i for i in items if not i.screenshot] if people else items
+            _, unread = looks.analyze(library, looked_at, lambda done, total: emit(("Step 1 of 2: looked at" if people else
+                                                                                   "Analyzed", done, total)), lambda: self.stop)
+            if people:
+                if not self.stop:
+                    unread = faces.scan(library, items, lambda done, total: emit(("Step 2 of 2: searched", done, total)),
+                                        lambda: self.stop)[1]
+                emit(("Sorting faces into people…", 0, 0))
+                faces.arrange(library)
             return unread
 
         def progress(state):
-            done, total = state
+            nonlocal began, step
+            what, done, total = state
+            if what != step:
+                began, step = time.monotonic(), what
+            if not total:
+                self.bar.setRange(0, 0)
+                if self.library is library and what.endswith("…"):
+                    self.info.setText(what)
+                return
             self.bar.setRange(0, max(1, total))
             self.bar.setValue(done)
             if self.library is library:
                 rate = done / max(0.1, time.monotonic() - began)
                 minutes = (total - done) / rate / 60 if done > 100 else 0
                 left = f", about {count(max(1, round(minutes)), 'minute')} left" if minutes else ""
-                self.info.setText(f"Analyzed {done:,} of {total:,}{left}")
+                self.info.setText(f"{what} {done:,} of {total:,}{left}")
 
         def end(text=""):
             self.analyzing = False
-            self.look.setText("Analyze photos")
             self.look.setEnabled(True)
             self.bar.hide()
             if self.library is library:
                 self.looks = library.looks()
+                if people:
+                    self.people = library.people()
+                    self.person, self.theirs = None, set()  # groups may have new numbers
                 self._sort_out()
                 if text:
                     self.window_.statusBar().showMessage(text, 10000)

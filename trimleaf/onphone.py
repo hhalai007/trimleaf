@@ -16,6 +16,7 @@ from typing import Callable, Iterator, NamedTuple
 from .adb import Phone
 
 DEX = Path(__file__).with_name("looker.dex")
+CROP = 192  # pixels: one cut-out face
 
 
 class Look(NamedTuple):
@@ -83,11 +84,11 @@ class Looker:
         self.socket.close()
 
     def run(self, items: list, stopped: Callable[[], bool] = lambda: False,
-            patience: float = 25) -> Iterator[tuple[object, bytes, Look | None]]:
+            patience: float = 25, kinds: dict | None = None) -> Iterator[tuple[object, bytes, Look | None]]:
         """Answers arrive in any order; (item, b"", None) means unreadable.
 
         Raises HelperError if the connection breaks. A file that hangs its decoder is given up on
-        after `patience` seconds without any answer.
+        after `patience` seconds without any answer. `kinds` asks for something else than a preview.
         """
         waiting = {}
         for n, i in enumerate(items):
@@ -95,7 +96,7 @@ class Looker:
                 yield i, b"", None
             else:
                 waiting[n] = i
-        lines = [f"{n}\t{'v' if i.video else 'i'}\t{i.path}\n" for n, i in waiting.items()]
+        lines = [f"{n}\t{kinds[i] if kinds else 'v' if i.video else 'i'}\t{i.path}\n" for n, i in waiting.items()]
         self.socket.settimeout(patience)
 
         def send():

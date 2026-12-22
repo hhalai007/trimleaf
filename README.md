@@ -50,6 +50,7 @@ Wi-Fi works too. The [user guide](docs/USER_GUIDE.md) has the details, and help 
 | **Permissions** | Shows when each app last really used its access, and takes back what it does not use. |
 | **What changed** | Compares scans: new apps, newly gained access, sudden growth. |
 | **Photos and videos** | Browse and play without copying. Finds similar, blurry and dark photos, documents, receipts and memes. |
+| **People** | Finds faces and sorts photos by person. Click a face to see all their photos. Runs on your computer. |
 | **Documents** | Preview PDFs and text; find identical copies, several versions, large and old files. |
 | **Undo and results** | Reverses most changes and shows whether each one really saved battery. |
 | **Recipes** | Save your clean-up and repeat it on another phone. |
@@ -64,8 +65,8 @@ Wi-Fi works too. The [user guide](docs/USER_GUIDE.md) has the details, and help 
 
 - Removing, resetting, disabling or limiting anything lists every item and asks first. Core Android parts, your
   keyboard and your home screen are protected.
-- Scans, photo previews and history stay on your computer. Nothing is uploaded and there is no telemetry.
-- Trimleaf goes online only when you click: to fetch `adb` from Google, or removal ratings from GitHub.
+- Scans, photo previews, faces and history stay on your computer. Nothing is uploaded and there is no telemetry.
+- Trimleaf goes online only when you click: to fetch `adb` from Google, or removal ratings and face models from GitHub.
 
 More in [Privacy](docs/PRIVACY.md) and [How it works](docs/HOW_IT_WORKS.md).
 

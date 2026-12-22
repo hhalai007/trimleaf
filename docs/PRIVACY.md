@@ -8,6 +8,7 @@ Trimleaf has no accounts, no telemetry and no servers. What it reads from your p
 |---|---|
 | Download from Google (only if adb is missing) | `dl.google.com` |
 | Get removal ratings, Update ratings | `raw.githubusercontent.com` |
+| Download and start (face search, first time only) | `media.githubusercontent.com` |
 
 **What it keeps, and where:** `%LOCALAPPDATA%\Trimleaf` on Windows (**About** shows the exact place), or the project
 folder when run from source.
@@ -15,12 +16,17 @@ folder when run from source.
 | Files | Contents |
 |---|---|
 | `data/phones` | Past scans: app names, sizes, access, battery use, and the changes you made |
-| `data/media` | Small previews of your photos, and measurements such as sharpness |
+| `data/media` | Small previews of your photos, and measurements such as sharpness. If you use **Find faces**: cut-out faces, the numbers that describe them, and the names you give |
+| `models` | The two face models, if downloaded |
 | `history.jsonl` | A log of actions, including file and app names |
 | `backups` | APKs you chose to save |
 
-Delete that folder to forget everything. **Forget saved previews** removes only the photo previews. These files are not
+Delete that folder to forget everything. **Forget saved previews** removes only the photo previews, and **Delete face data** everything about faces. These files are not
 encrypted, so protect your computer account as you would for the photos themselves.
+
+**Faces.** Face search never starts by itself, and nothing about faces leaves your computer. In many countries, data that
+can identify someone by their face is specially protected. Use it for your own photos, not to identify strangers, and
+delete the face data before you give the computer to someone else.
 
 **On the phone:** a 10 KB helper file in `/data/local/tmp`, used while photos are shown or analyzed. Notification counts
 use only the app and the time, never the content.

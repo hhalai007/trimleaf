@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
 from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, QSize, Qt
 from PyQt6.QtGui import QImage, QImageReader
@@ -65,6 +66,14 @@ class Item:
     @property
     def camera(self) -> bool:
         return "/dcim/" in self.path.lower() and not self.screenshot
+
+
+class Person(NamedTuple):
+    id: int
+    name: str
+    hidden: int
+    photos: int
+    jpg: bytes
 
 
 def extension(path: str) -> str:
@@ -135,14 +144,14 @@ def decode(raw: bytes, limit: int) -> QImage | None:
     return None if image.isNull() else image
 
 
-def encode(image: QImage) -> bytes:
-    if max(image.width(), image.height()) > THUMB:
-        image = image.scaled(THUMB, THUMB, Qt.AspectRatioMode.KeepAspectRatio,
+def encode(image: QImage, limit: int = THUMB, quality: int = 78) -> bytes:
+    if max(image.width(), image.height()) > limit:
+        image = image.scaled(limit, limit, Qt.AspectRatioMode.KeepAspectRatio,
                              Qt.TransformationMode.SmoothTransformation)
     data = QByteArray()
     buffer = QBuffer(data)
     buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-    image.convertToFormat(QImage.Format.Format_RGB32).save(buffer, "JPG", 78)
+    image.convertToFormat(QImage.Format.Format_RGB32).save(buffer, "JPG", quality)
     return bytes(data)
 
 
@@ -191,6 +200,16 @@ class Library:
         self.db.execute("DROP TABLE IF EXISTS look")  # measured differently by an earlier version
         self.db.execute(f"CREATE TABLE IF NOT EXISTS look2 (path TEXT, size INTEGER, {', '.join(Look._fields)}, "
                         "PRIMARY KEY (path, size)) WITHOUT ROWID")
+        # Faces. "searched" also remembers photos without any; "apart" the faces the user took out of a person.
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS searched (path TEXT, size INTEGER, PRIMARY KEY (path, size)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS face (id INTEGER PRIMARY KEY, path TEXT, size INTEGER, x REAL, y REAL, w REAL, h REAL,
+                                             pixels REAL, print BLOB, jpg BLOB, person INTEGER);
+            CREATE INDEX IF NOT EXISTS face_path ON face (path);
+            CREATE INDEX IF NOT EXISTS face_person ON face (person);
+            CREATE TABLE IF NOT EXISTS person (id INTEGER PRIMARY KEY, name TEXT DEFAULT '', kept INTEGER DEFAULT 0,
+                                               hidden INTEGER DEFAULT 0, cover INTEGER);
+            CREATE TABLE IF NOT EXISTS apart (face INTEGER, person INTEGER, PRIMARY KEY (face, person)) WITHOUT ROWID;""")
         self.db.commit()
 
     def close(self):
@@ -241,7 +260,7 @@ class Library:
         for p in gone:
             self.by_path.pop(p, None)
         with self.lock:
-            for table in ("thumb", "look2"):
+            for table in ("thumb", "look2", "searched", "face"):
                 self.db.executemany(f"DELETE FROM {table} WHERE path=?", [(p,) for p in gone])
             self.db.commit()
 
@@ -249,6 +268,93 @@ class Library:
         with self.lock:
             self.db.execute("DELETE FROM thumb")
             self.db.execute("DELETE FROM look2")
+            self.db.commit()
+            self.db.execute("VACUUM")
+
+    # --- faces ---
+    def searched(self) -> set[tuple[str, int]]:
+        with self.lock:
+            return set(self.db.execute("SELECT path, size FROM searched"))
+
+    def add_faces(self, found: dict[Item, list]) -> None:
+        if not found:
+            return
+        with self.lock:
+            for i, faces in found.items():
+                self.db.execute("DELETE FROM face WHERE path=?", (i.path,))
+                self.db.execute("INSERT OR REPLACE INTO searched VALUES (?,?)", (i.path, i.size))
+                self.db.executemany("INSERT INTO face (path, size, x, y, w, h, pixels, print, jpg) VALUES (?,?,?,?,?,?,?,?,?)",
+                                    [(i.path, i.size, f.x, f.y, f.w, f.h, f.size, f.print.tobytes(), f.jpg) for f in faces])
+            self.db.commit()
+
+    def face_rows(self) -> tuple[list[tuple], list[int], set[tuple[int, int]]]:
+        """(id, path, pixels, person, print) of every face; people to keep; faces taken out of a person."""
+        with self.lock:
+            return (self.db.execute("SELECT id, path, pixels, person, print FROM face ORDER BY id").fetchall(),
+                    [r[0] for r in self.db.execute("SELECT id FROM person WHERE kept=1")],
+                    set(self.db.execute("SELECT face, person FROM apart")))
+
+    def set_people(self, kept: dict[int, tuple[list[int], int]], new: list[tuple[list[int], int]]) -> None:
+        with self.lock:
+            self.db.execute("UPDATE face SET person=NULL")
+            self.db.execute("DELETE FROM person WHERE kept=0")
+            for person, (faces, cover) in kept.items():
+                self.db.executemany("UPDATE face SET person=? WHERE id=?", [(person, f) for f in faces])
+                self.db.execute("UPDATE person SET cover=? WHERE id=?", (cover, person))
+            for faces, cover in new:
+                person = self.db.execute("INSERT INTO person (cover) VALUES (?)", (cover,)).lastrowid
+                self.db.executemany("UPDATE face SET person=? WHERE id=?", [(person, f) for f in faces])
+            self.db.commit()
+
+    def people(self) -> list[Person]:
+        """Most photos first. Named people always come before others."""
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT p.id, p.name, p.hidden, COUNT(DISTINCT f.path), COALESCE((SELECT jpg FROM face WHERE id=p.cover "
+                "AND person=p.id), MAX(f.jpg)) FROM person p JOIN face f ON f.person=p.id GROUP BY p.id").fetchall()
+        return sorted((Person(*r) for r in rows), key=lambda p: (not p.name, -p.photos, p.id))
+
+    def paths_of(self, person: int) -> set[str]:
+        with self.lock:
+            return {r[0] for r in self.db.execute("SELECT path FROM face WHERE person=?", (person,))}
+
+    def faces_in(self, item: Item) -> list[tuple]:
+        """(x, y, w, h, person or None, name) of the faces in one photo."""
+        with self.lock:
+            return self.db.execute("SELECT x, y, w, h, p.id, COALESCE(p.name, '') FROM face f LEFT JOIN person p ON p.id=f.person "
+                                   "WHERE f.path=? AND f.size=?", (item.path, item.size)).fetchall()
+
+    def name_person(self, person: int, name: str) -> None:
+        with self.lock:
+            self.db.execute("UPDATE person SET name=?, kept=1 WHERE id=?", (name, person))
+            self.db.commit()
+
+    def hide_person(self, person: int, hidden: bool) -> None:
+        with self.lock:
+            self.db.execute("UPDATE person SET hidden=?, kept=1 WHERE id=?", (int(hidden), person))
+            self.db.commit()
+
+    def merge_people(self, keep: int, other: int) -> None:
+        with self.lock:
+            self.db.execute("UPDATE person SET kept=1, name=CASE WHEN name='' THEN (SELECT name FROM person WHERE id=?) ELSE "
+                            "name END WHERE id=?", (other, keep))
+            self.db.execute("UPDATE face SET person=? WHERE person=?", (keep, other))
+            self.db.execute("DELETE FROM apart WHERE person=?", (other,))
+            self.db.execute("DELETE FROM person WHERE id=?", (other,))
+            self.db.commit()
+
+    def not_person(self, person: int, paths: list[str]) -> None:
+        with self.lock:
+            for p in paths:
+                self.db.execute("INSERT OR IGNORE INTO apart SELECT id, person FROM face WHERE person=? AND path=?", (person, p))
+                self.db.execute("UPDATE face SET person=NULL WHERE person=? AND path=?", (person, p))
+            self.db.execute("UPDATE person SET kept=1 WHERE id=?", (person,))
+            self.db.commit()
+
+    def clear_faces(self) -> None:
+        with self.lock:
+            for table in ("face", "person", "apart", "searched"):
+                self.db.execute(f"DELETE FROM {table}")
             self.db.commit()
             self.db.execute("VACUUM")
 
