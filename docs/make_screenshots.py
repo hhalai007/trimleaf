@@ -72,6 +72,9 @@ for mode, pages in (("light", ("overview", "apps", "battery")), ("dark", ("overv
     mem.remember(snapshot(True), NOW - timedelta(days=3))
     now = snapshot()
     mem.remember(now, NOW)
+    for _ in range(30):  # let the first, empty device list arrive before adding ours
+        app.processEvents()
+        time.sleep(.01)
     x.devices.addItem("Example Phone (USB)", "example")
     x.devices.setCurrentIndex(0)
     x.show_snapshot(now, mem, {})
