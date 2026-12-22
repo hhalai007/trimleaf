@@ -314,8 +314,12 @@ class DocumentsPage(ToolTab):
         Task(lambda _: phone.read_bytes(command, 120), done, self.facts.setText).start()
 
     def _show_pdf(self, raw, facts):
-        from PyQt6.QtPdf import QPdfDocument
-        from PyQt6.QtPdfWidgets import QPdfView
+        try:
+            from PyQt6.QtPdf import QPdfDocument
+            from PyQt6.QtPdfWidgets import QPdfView
+        except ImportError:
+            self.facts.setText(facts + "\nThis copy of Trimleaf cannot show PDFs. Open it in another app.")
+            return
         if self.pdf is None:
             self.pdf, self.pdf_view = QPdfDocument(self), QPdfView(self)
             self.pdf_view.setPageMode(QPdfView.PageMode.MultiPage)

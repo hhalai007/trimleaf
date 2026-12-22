@@ -10,7 +10,8 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
-dependencies = ["PyQt6>=6.8", "numpy>=2.0"]
+# PyQt6 6.12 no longer contains QtPdf, which the document previews need.
+dependencies = ["PyQt6>=6.8,<6.12", "PyQt6-Qt6>=6.8,<6.12", "numpy>=2.0"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pyinstaller>=6.10"]

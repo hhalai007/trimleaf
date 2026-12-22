@@ -241,3 +241,18 @@ def test_disclaimer_is_asked_once(monkeypatch):
     assert not d.go.isEnabled()
     d.tick.setChecked(True)
     assert d.go.isEnabled()
+
+
+def test_pdf_preview(win, tmp_path):
+    from PyQt6.QtGui import QPdfWriter
+    writer = QPdfWriter(str(tmp_path / "a.pdf"))
+    from PyQt6.QtGui import QPainter
+    p = QPainter(writer)
+    p.drawText(100, 100, "page one")
+    writer.newPage()
+    p.end()
+    page = win.documents
+    page._show_pdf((tmp_path / "a.pdf").read_bytes(), "PDF, 1 KB\nDownload/a.pdf")
+    assert "2 pages" in page.facts.text() and page.stack.currentWidget() is page.pdf_view
+    page._show_pdf(b"junk", "x")
+    assert "damaged" in page.facts.text()
