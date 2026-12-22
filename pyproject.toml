@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "trimleaf"
+dynamic = ["version"]
+description = "Tidy up your Android phone from your PC: unused apps, battery drain, permissions, photos and documents."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+dependencies = ["PyQt6>=6.8", "numpy>=2.0"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pyinstaller>=6.10"]
+
+[project.gui-scripts]
+trimleaf = "trimleaf.ui.window:main"
+
+[project.urls]
+Homepage = "https://github.com/hhalai007/trimleaf"
+
+[tool.setuptools.dynamic]
+version = { attr = "trimleaf.about.VERSION" }
+
+[tool.setuptools.packages.find]
+include = ["trimleaf*"]
+
+[tool.setuptools.package-data]
+trimleaf = ["looker.dex", "assets/*", "assets/icons/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

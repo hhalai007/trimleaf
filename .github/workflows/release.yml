@@ -1,0 +1,44 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e .[dev]
+      - name: The tag must match the version
+        run: |
+          $v = python -c "from trimleaf.about import VERSION; print(VERSION)"
+          if ("v$v" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} does not match version $v" }
+      - run: python -m pytest -q
+        env:
+          QT_QPA_PLATFORM: offscreen
+      - run: pyinstaller --noconfirm packaging/trimleaf.spec
+      - name: Start the finished program once
+        run: |
+          $p = Start-Process dist/Trimleaf.exe -ArgumentList "--self-check", "$PWD/check.txt" -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "It did not finish" }
+          Get-Content check.txt
+          if ($p.ExitCode -ne 0) { throw "Self-check failed" }
+      - run: |
+          $h = (Get-FileHash dist/Trimleaf.exe -Algorithm SHA256).Hash.ToLower()
+          "$h  Trimleaf.exe" | Out-File dist/SHA256SUMS.txt -Encoding ascii
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/Trimleaf.exe
+      - run: gh release create "${{ github.ref_name }}" dist/Trimleaf.exe dist/SHA256SUMS.txt --title "Trimleaf ${{ github.ref_name }}" --notes-file docs/RELEASE_NOTES.md
+        env:
+          GH_TOKEN: ${{ github.token }}

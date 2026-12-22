@@ -1,0 +1,16 @@
+__pycache__/
+.pytest_cache/
+*.egg-info/
+.venv/
+.idea/
+build/
+dist/
+
+# Private: phone data, logs and backups made while running from source
+data/
+backups/
+history.jsonl
+platform-tools/
+*.apk
+*.csv
+phone-recipe*.json

@@ -1,0 +1,9 @@
+name: Idea
+description: Something Trimleaf should do
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What problem would it solve?
+    validations:
+      required: true

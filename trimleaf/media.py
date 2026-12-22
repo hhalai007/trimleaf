@@ -1,0 +1,318 @@
+"""Photos and videos on the phone: listing, small previews, and a local cache of both.
+
+Libraries can hold 50,000+ files over Wi-Fi, so nothing here copies originals unless it must.
+"""
+from __future__ import annotations
+
+import re
+import shlex
+import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, QSize, Qt
+from PyQt6.QtGui import QImage, QImageReader
+
+from .adb import Phone
+from .onphone import HelperError, Look, Looker
+
+THUMB = 256             # stored on this computer
+WORK = 512              # what the analyzer looks at
+MAX_PULL = 12 * 2 ** 20  # larger pictures use the phone's own preview
+IMAGES = {"jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp"}
+VIDEOS = {"mp4", "mov", "mkv", "3gp", "webm", "avi", "m4v"}
+_READABLE = {"image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif", "image/bmp", "image/x-ms-bmp"}
+
+
+@dataclass(slots=True, frozen=True)
+class Item:
+    id: int             # MediaStore id; negative when the file is not in it
+    video: bool
+    path: str
+    size: int
+    taken: float = 0    # seconds
+    width: int = 0
+    height: int = 0
+    seconds: float = 0
+    mime: str = ""
+
+    @property
+    def name(self) -> str:
+        return self.path.rsplit("/", 1)[1]
+
+    @property
+    def folder(self) -> str:
+        return self.path.rsplit("/", 2)[-2]
+
+    @property
+    def when(self) -> datetime | None:
+        try:
+            return datetime.fromtimestamp(self.taken) if self.taken else None
+        except (OSError, ValueError, OverflowError):
+            return None
+
+    @property
+    def screenshot(self) -> bool:
+        return "screenshot" in self.path.lower() or "screen_record" in self.path.lower()
+
+    @property
+    def whatsapp(self) -> bool:
+        return "whatsapp" in self.path.lower()
+
+    @property
+    def camera(self) -> bool:
+        return "/dcim/" in self.path.lower() and not self.screenshot
+
+
+def extension(path: str) -> str:
+    return path.rsplit("/", 1)[-1].rpartition(".")[2].lower()
+
+
+def from_path(path: str, size: int, taken: float = 0) -> Item | None:
+    """For files Android's media library does not know."""
+    ext = extension(path)
+    if ext not in IMAGES | VIDEOS:
+        return None
+    mime = "" if ext in VIDEOS else "image/" + {"jpg": "jpeg"}.get(ext, ext)
+    return Item(-1 - (hash(path) & 0xFFFFFFFFFF), ext in VIDEOS, path, size, taken, mime=mime)
+
+
+# The path comes last because it may contain commas.
+_ROW = re.compile(r"^Row: \d+ _id=(\d+), _size=(\w+), datetaken=(-?\w+), date_modified=(\w+), width=(\w+), "
+                  r"height=(\w+), (?:duration=(\w+), )?mime_type=([^,]*), _data=(/.*)$", re.M)
+
+
+def parse_listing(text: str, video: bool) -> list[Item]:
+    def n(x):
+        return int(x) if x and x.lstrip("-").isdigit() else 0
+    out = []
+    for m in _ROW.finditer(text):
+        taken = n(m[3]) / 1000 if n(m[3]) > 0 else n(m[4])
+        out.append(Item(int(m[1]), video, m[9], n(m[2]), taken, n(m[5]), n(m[6]), n(m[7]) / 1000, m[8]))
+    return out
+
+
+def list_media(phone: Phone, user: int = 0) -> list[Item]:
+    """Newest first."""
+    def query(kind):
+        extra = "duration:" if kind == "video" else ""
+        r = phone.shell(f"content query --user {user} --uri content://media/external/{kind}/media --projection "
+                        f"_id:_size:datetaken:date_modified:width:height:{extra}mime_type:_data", 120)
+        if not r.ok or "Error while" in r.output[:300]:
+            raise RuntimeError("Could not read the phone's photo library: " + r.output.strip()[:200])
+        return parse_listing(r.output, kind == "video")
+    with ThreadPoolExecutor(2) as pool:
+        items = [i for part in pool.map(query, ("images", "video")) for i in part]
+    missing = [i for i in items if not i.size]  # not indexed yet
+    if missing:
+        sizes = {}
+        for k in range(0, len(missing), 80):
+            out = phone.shell("stat -c '%s|%Y|%n' " + " ".join(shlex.quote(i.path) for i in missing[k:k + 80])
+                              + " 2>/dev/null", 60).output
+            sizes |= {m[3]: (int(m[1]), int(m[2])) for m in re.finditer(r"^(\d+)\|(\d+)\|(/.*)$", out, re.M)}
+        items = [i if i.size else Item(i.id, i.video, i.path, sizes[i.path][0], i.taken or sizes[i.path][1], i.width,
+                                       i.height, i.seconds, i.mime)
+                 for i in items if i.size or i.path in sizes]
+    return sorted(items, key=lambda i: -i.taken)
+
+
+# --- previews ----------------------------------------------------------------------
+
+def decode(raw: bytes, limit: int) -> QImage | None:
+    """Decode straight to a small size: JPEG can skip most of the work."""
+    buffer = QBuffer()
+    buffer.setData(QByteArray(raw))
+    buffer.open(QIODevice.OpenModeFlag.ReadOnly)
+    reader = QImageReader(buffer)
+    reader.setAutoTransform(True)
+    size = reader.size()
+    if size.isValid() and max(size.width(), size.height()) > limit:
+        reader.setScaledSize(size.scaled(QSize(limit, limit), Qt.AspectRatioMode.KeepAspectRatio))
+    image = reader.read()
+    return None if image.isNull() else image
+
+
+def encode(image: QImage) -> bytes:
+    if max(image.width(), image.height()) > THUMB:
+        image = image.scaled(THUMB, THUMB, Qt.AspectRatioMode.KeepAspectRatio,
+                             Qt.TransformationMode.SmoothTransformation)
+    data = QByteArray()
+    buffer = QBuffer(data)
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    image.convertToFormat(QImage.Format.Format_RGB32).save(buffer, "JPG", 78)
+    return bytes(data)
+
+
+def parse_frames(raw: bytes) -> dict[int, bytes]:
+    """'<id> <length>\\n<bytes>' repeated."""
+    out, at = {}, 0
+    while at < len(raw):
+        end = raw.find(b"\n", at)
+        head = raw[at:end].split() if end > 0 else []
+        if len(head) != 2 or not head[1].isdigit():
+            break
+        size = int(head[1])
+        body = raw[end + 1:end + 1 + size]
+        if len(body) < size:
+            break  # cut off: keep what arrived whole
+        if size:
+            out[int(head[0])] = body
+        at = end + 1 + size
+    return out
+
+
+# Long names on purpose: Android's shell already has an `r`.
+_SEND = ('ao_get(){ s=$(stat -c %s "$2" 2>/dev/null || echo 0); echo "$1 $s"; [ "$s" -gt 0 ] && cat "$2"; }; '
+         'ao_make(){ t=/data/local/tmp/ao-$1; timeout 12 content read --user $3 --uri "content://media/external/$2/media/$1/thumbnail" '
+         '>$t 2>/dev/null; ao_get $1 $t; rm -f $t; }; ')
+
+
+class Library:
+    """One phone's media, with previews and analysis results kept in data/media/ on this computer."""
+
+    def __init__(self, phone: Phone, user: int, folder: Path):
+        self.phone, self.user = phone, user
+        folder.mkdir(parents=True, exist_ok=True)
+        self.file = folder / "media.db"
+        self.items: list[Item] = []
+        self.by_path: dict[str, Item] = {}
+        self.ready: set[tuple[bool, int]] = set()  # previews the phone already has
+        self.lock = threading.Lock()
+        self.helper_works = True  # until the phone proves otherwise
+        self.db = sqlite3.connect(self.file, check_same_thread=False)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=NORMAL")
+        # The size is part of the key, so an edited photo is looked at again.
+        self.db.execute("CREATE TABLE IF NOT EXISTS thumb (path TEXT, size INTEGER, jpg BLOB, PRIMARY KEY (path, size)) "
+                        "WITHOUT ROWID")
+        self.db.execute("DROP TABLE IF EXISTS look")  # measured differently by an earlier version
+        self.db.execute(f"CREATE TABLE IF NOT EXISTS look2 (path TEXT, size INTEGER, {', '.join(Look._fields)}, "
+                        "PRIMARY KEY (path, size)) WITHOUT ROWID")
+        self.db.commit()
+
+    def close(self):
+        with self.lock:
+            self.db.close()
+
+    def load(self) -> "Library":
+        root = f"/storage/emulated/{self.user}"
+        with ThreadPoolExecutor(2) as pool:
+            listing = pool.submit(list_media, self.phone, self.user)
+            names = pool.submit(self.phone.shell, f"ls {root}/Pictures/.thumbnails 2>/dev/null; echo @; "
+                                                  f"ls {root}/Movies/.thumbnails 2>/dev/null", 60)
+            self.items = listing.result()
+            pictures, _, movies = names.result().output.partition("@")
+        self.by_path = {i.path: i for i in self.items}
+        self.ready = {(video, int(n)) for video, text in ((False, pictures), (True, movies))
+                      for n in re.findall(r"^(\d+)\.jpg$", text, re.M)}
+        return self
+
+    def item(self, path: str, size: int, taken: float = 0) -> Item | None:
+        return self.by_path.get(path) or from_path(path, size, taken)
+
+    # --- cache ---
+    def cached(self, items: list[Item]) -> dict[Item, bytes]:
+        out = {}
+        with self.lock:
+            for i in items:
+                row = self.db.execute("SELECT jpg FROM thumb WHERE path=? AND size=?", (i.path, i.size)).fetchone()
+                if row:
+                    out[i] = row[0]
+        return out
+
+    def store(self, thumbs: dict[Item, bytes], looks: dict[Item, Look] | None = None) -> None:
+        with self.lock:
+            self.db.executemany("INSERT OR REPLACE INTO thumb VALUES (?,?,?)",
+                                [(i.path, i.size, b) for i, b in thumbs.items()])
+            self.db.executemany(f"INSERT OR REPLACE INTO look2 VALUES (?,?{',?' * len(Look._fields)})",
+                                [(i.path, i.size, *v) for i, v in (looks or {}).items()])
+            self.db.commit()
+
+    def looks(self) -> dict[tuple[str, int], Look]:
+        with self.lock:
+            return {(r[0], r[1]): Look(*r[2:]) for r in self.db.execute("SELECT * FROM look2")}
+
+    def forget(self, paths: list[str]) -> None:
+        gone = set(paths)
+        self.items = [i for i in self.items if i.path not in gone]
+        for p in gone:
+            self.by_path.pop(p, None)
+        with self.lock:
+            for table in ("thumb", "look2"):
+                self.db.executemany(f"DELETE FROM {table} WHERE path=?", [(p,) for p in gone])
+            self.db.commit()
+
+    def clear_cache(self) -> None:
+        with self.lock:
+            self.db.execute("DELETE FROM thumb")
+            self.db.execute("DELETE FROM look2")
+            self.db.commit()
+            self.db.execute("VACUUM")
+
+    # --- transfer ---
+    def looker(self) -> Looker | None:
+        """The fast way: a helper on the phone. None if this phone does not allow it."""
+        if not self.helper_works:
+            return None
+        try:
+            return Looker(self.phone, THUMB)
+        except (HelperError, OSError):
+            self.helper_works = False
+            return None
+
+    def cost(self, i: Item) -> int:
+        """Bytes to expect over the cable or Wi-Fi."""
+        return 60_000 if (i.video, i.id) in self.ready or not self._direct(i) else i.size
+
+    @staticmethod
+    def _direct(i: Item) -> bool:
+        return not i.video and i.mime in _READABLE and i.size <= MAX_PULL
+
+    def batches(self, items: list[Item], count: int = 16, total: int = 6 * 2 ** 20) -> list[list[Item]]:
+        # Previews the phone must make are slow and may hang on a damaged file: keep them apart.
+        slow = [i for i in items if (i.video, i.id) not in self.ready and not self._direct(i)]
+        apart = set(slow)
+        out, size = [], 0
+        for i in items:
+            if i in apart:
+                continue
+            c = self.cost(i)
+            if not out or len(out[-1]) >= count or size + c > total:
+                out.append([])
+                size = 0
+            out[-1].append(i)
+            size += c
+        return out + [slow[k:k + 2] for k in range(0, len(slow), 2)]
+
+    def fetch_all(self, items: list[Item], limit: int = WORK) -> dict[Item, QImage]:
+        """Like fetch, but one damaged or vanished file cannot take its neighbours down."""
+        got = self.fetch(items, limit)
+        if len(items) > 1:
+            for i in items:
+                if i not in got:
+                    got |= self.fetch([i], limit)
+        return got
+
+    def fetch(self, items: list[Item], limit: int = WORK) -> dict[Item, QImage]:
+        """Get decoded previews in one round trip."""
+        root, lines = f"/storage/emulated/{self.user}", []
+        for n, i in enumerate(items):
+            if (i.video, i.id) in self.ready:
+                lines.append(f"ao_get {n} {root}/{'Movies' if i.video else 'Pictures'}/.thumbnails/{i.id}.jpg")
+            elif self._direct(i):
+                lines.append(f"ao_get {n} {shlex.quote(i.path)}")
+            elif i.id > 0:  # videos and formats Qt cannot read: the phone makes the preview
+                lines.append(f"ao_make {i.id} {'video' if i.video else 'images'} {self.user}")
+        if not lines:
+            return {}
+        frames = parse_frames(self.phone.read_bytes(_SEND + "; ".join(lines), 90))
+        by_id, out = {i.id: i for i in items if i.id > 0 and not self._direct(i)}, {}
+        for key, raw in frames.items():
+            i = items[key] if key < len(items) else by_id.get(key)
+            image = decode(raw, limit) if i else None
+            if image:
+                out[i] = image
+        return out

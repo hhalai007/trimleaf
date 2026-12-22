@@ -1,0 +1,251 @@
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Matrix;
+import android.media.ExifInterface;
+import android.media.MediaDataSource;
+import android.media.MediaMetadataRetriever;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.FileDescriptor;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.io.RandomAccessFile;
+import java.util.Arrays;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+
+/**
+ * Runs on the phone through `app_process`, as the adb user. Installs nothing and only reads media.
+ *
+ * In:  "id TAB kind TAB path" lines; kind i = image, v = video.
+ * Out: "id length h1 h2 sharp light contrast paper text flat colour camera width height\n" and a small JPEG.
+ * Length 0 = unreadable.
+ * Ends as soon as its input closes. The measures must match looks.py.
+ */
+public class Looker {
+    static final int WORK = 512;
+    static int thumb = 256;
+    static OutputStream out;
+
+    public static void main(String[] args) throws Exception {
+        if (args.length > 0) thumb = Integer.parseInt(args[0]);
+        out = new BufferedOutputStream(new FileOutputStream(FileDescriptor.out), 1 << 16);
+        int n = Math.max(2, Math.min(8, Runtime.getRuntime().availableProcessors()));
+        ExecutorService pool = Executors.newFixedThreadPool(n);
+        final Semaphore room = new Semaphore(n * 3);
+        BufferedReader in = new BufferedReader(new InputStreamReader(System.in, "UTF-8"));
+        String line;
+        while ((line = in.readLine()) != null) {
+            final String[] f = line.split("\t", 3);
+            if (f.length < 3) continue;
+            room.acquire();
+            pool.execute(new Runnable() {
+                public void run() {
+                    try {
+                        answer(f[0], f[1], f[2]);
+                    } finally {
+                        room.release();
+                    }
+                }
+            });
+        }
+        Runtime.getRuntime().halt(0);
+    }
+
+    static void answer(String id, String kind, String path) {
+        String head = id + " 0 0 0 0 0 0 0 0 0 0 0 0 0\n";
+        byte[] jpg = new byte[0];
+        try {
+            int[] size = new int[3];  // width, height, taken by a camera
+            Bitmap b = kind.equals("v") ? video(path) : image(path, size);
+            if (b != null) {
+                b = fit(b, WORK);
+                String look = look(b);
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream(1 << 14);
+                fit(b, thumb).compress(Bitmap.CompressFormat.JPEG, 78, bytes);
+                jpg = bytes.toByteArray();
+                head = id + " " + jpg.length + " " + look + " " + size[2] + " " + size[0] + " " + size[1] + "\n";
+            }
+        } catch (Throwable t) {
+            jpg = new byte[0];
+        }
+        try {
+            synchronized (out) {
+                out.write(head.getBytes("US-ASCII"));
+                out.write(jpg);
+                out.flush();
+            }
+        } catch (Exception gone) {
+            Runtime.getRuntime().halt(1);
+        }
+    }
+
+    static Bitmap image(String path, int[] size) throws Exception {
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(path, o);
+        int most = Math.max(o.outWidth, o.outHeight);
+        if (most <= 0) return null;
+        size[0] = o.outWidth;
+        size[1] = o.outHeight;
+        o.inJustDecodeBounds = false;
+        o.inSampleSize = 1;
+        // A little under WORK is fine, and lets a 4000-pixel photo decode at 1/8 instead of 1/4.
+        while (most / (o.inSampleSize * 2) >= WORK * 7 / 8) o.inSampleSize *= 2;
+        Bitmap b = BitmapFactory.decodeFile(path, o);
+        String type = o.outMimeType == null ? "" : o.outMimeType;
+        if (b == null || !(type.equals("image/jpeg") || type.startsWith("image/hei"))) return b;
+        int way;
+        // Opening by path needs an app context, which does not exist here. Streams do not.
+        try (InputStream in = new BufferedInputStream(new FileInputStream(path), 1 << 15)) {
+            ExifInterface exif = new ExifInterface(in);
+            size[2] = exif.getAttribute(ExifInterface.TAG_MAKE) != null ? 1 : 0;
+            way = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, 1);
+        } catch (Exception e) {
+            return b;
+        }
+        if (!type.equals("image/jpeg")) return b;  // Android turns these itself
+        Matrix m = new Matrix();
+        if (way == 2 || way == 4 || way == 5 || way == 7) m.postScale(way == 4 ? 1 : -1, way == 4 ? -1 : 1);
+        if (way == 3) m.postRotate(180);
+        if (way == 6 || way == 7) m.postRotate(90);
+        if (way == 8 || way == 5) m.postRotate(270);
+        if (m.isIdentity()) return b;
+        if (way >= 5) {
+            int w = size[0];
+            size[0] = size[1];
+            size[1] = w;
+        }
+        return Bitmap.createBitmap(b, 0, 0, b.getWidth(), b.getHeight(), m, true);
+    }
+
+    static Bitmap video(String path) throws Exception {
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        try {
+            r.setDataSource(new Source(path));
+            return r.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, WORK, WORK);
+        } finally {
+            r.release();
+        }
+    }
+
+    static class Source extends MediaDataSource {
+        final RandomAccessFile file;
+
+        Source(String path) throws IOException {
+            file = new RandomAccessFile(path, "r");
+        }
+
+        public synchronized int readAt(long at, byte[] to, int offset, int size) throws IOException {
+            if (size == 0) return 0;
+            file.seek(at);
+            return file.read(to, offset, size);
+        }
+
+        public long getSize() throws IOException {
+            return file.length();
+        }
+
+        public void close() throws IOException {
+            file.close();
+        }
+    }
+
+    static Bitmap fit(Bitmap b, int limit) {
+        int w = b.getWidth(), h = b.getHeight(), most = Math.max(w, h);
+        if (most <= limit) return b;
+        return Bitmap.createScaledBitmap(b, Math.max(1, Math.round(w * (float) limit / most)),
+                Math.max(1, Math.round(h * (float) limit / most)), true);
+    }
+
+    static String look(Bitmap b) {
+        if (b.getConfig() != Bitmap.Config.ARGB_8888) b = b.copy(Bitmap.Config.ARGB_8888, false);
+        int w = b.getWidth(), h = b.getHeight();
+        int[] g = new int[w * h];
+        b.getPixels(g, 0, w, 0, 0, w, h);
+        double sum = 0, squares = 0, colours = 0;
+        boolean[] white = new boolean[g.length];
+        for (int i = 0; i < g.length; i++) {
+            int c = g[i];
+            int red = (c >> 16) & 255, green = (c >> 8) & 255, blue = c & 255;
+            int v = (red * 11 + green * 16 + blue * 5) >> 5;
+            int span = Math.max(red, Math.max(green, blue)) - Math.min(red, Math.min(green, blue));
+            colours += span;
+            white[i] = v >= 140 && span <= 38;
+            g[i] = v;
+            sum += v;
+            squares += v * v;
+        }
+        double light = sum / g.length, contrast = Math.sqrt(Math.max(0, squares / g.length - light * light));
+        double[][] s = new double[9][9];
+        for (int y = 0; y < 9; y++)
+            for (int x = 0; x < 9; x++) {
+                int x0 = x * w / 9, x1 = Math.max(x0 + 1, (x + 1) * w / 9);
+                int y0 = y * h / 9, y1 = Math.max(y0 + 1, (y + 1) * h / 9);
+                long t = 0;
+                for (int j = y0; j < Math.min(y1, h); j++)
+                    for (int i = x0; i < Math.min(x1, w); i++) t += g[j * w + i];
+                s[y][x] = (double) t / ((x1 - x0) * (y1 - y0));
+            }
+        long h1 = 0, h2 = 0;
+        for (int y = 0; y < 8; y++)
+            for (int x = 0; x < 8; x++) {
+                h1 = h1 << 1 | (s[y][x + 1] > s[y][x] ? 1 : 0);
+                h2 = h2 << 1 | (s[y + 1][x] > s[y][x] ? 1 : 0);
+            }
+        double sharp = 99;
+        if (Math.min(w, h) >= 24) {
+            double[] tiles = new double[16];
+            for (int ty = 0; ty < 4; ty++)
+                for (int tx = 0; tx < 4; tx++) {
+                    int[] count = new int[1021];
+                    int n = 0;
+                    for (int y = 1 + ty * (h - 2) / 4; y < 1 + (ty + 1) * (h - 2) / 4; y++)
+                        for (int x = 1 + tx * (w - 2) / 4; x < 1 + (tx + 1) * (w - 2) / 4; x++) {
+                            int i = y * w + x;
+                            count[Math.abs(4 * g[i] - g[i - 1] - g[i + 1] - g[i - w] - g[i + w])]++;
+                            n++;
+                        }
+                    int above = n - (int) Math.ceil(n * 0.98), v = 1020;
+                    for (int seen = count[1020]; seen <= above && v > 0; ) seen += count[--v];
+                    tiles[ty * 4 + tx] = v;
+                }
+            Arrays.sort(tiles);
+            sharp = tiles[13];
+        }
+        int same = 0, blocks = 0, papers = 0, texts = 0;
+        for (int y = 0; y < h - 1; y++)
+            for (int x = 0; x < w - 1; x++) {
+                int i = y * w + x;
+                if (g[i] == g[i + 1] && g[i] == g[i + w]) same++;
+            }
+        for (int y = 0; y + 16 <= h; y += 16)
+            for (int x = 0; x + 16 <= w; x += 16) {
+                int bright = 0, total = 0, ink = 0;
+                for (int j = y; j < y + 16; j++)
+                    for (int i = x; i < x + 16; i++)
+                        if (white[j * w + i]) {
+                            bright++;
+                            total += g[j * w + i];
+                        }
+                blocks++;
+                if (bright < 128) continue;
+                papers++;
+                int limit = total / bright - 35;
+                for (int j = y; j < y + 16; j++)
+                    for (int i = x; i < x + 16; i++) if (g[j * w + i] < limit) ink++;
+                if (ink >= 8 && ink <= 115) texts++;
+            }
+        double n = Math.max(1, blocks);
+        return String.format(Locale.ROOT, "%d %d %.2f %.2f %.2f %.3f %.3f %.3f %.2f", h1, h2, sharp, light, contrast,
+                papers / n, texts / n, (double) same / Math.max(1, (h - 1) * (w - 1)), colours / g.length);
+    }
+}
