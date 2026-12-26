@@ -170,7 +170,7 @@ def _time(ms: float) -> str:
 
 
 def _size(n: float) -> str:
-    return f"{n / 2 ** 30:.1f} GB" if n >= 2 ** 30 else f"{n / 2 ** 20:.0f} MB"
+    return f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{n / 1e6:.0f} MB"
 
 
 def _tag(name: str) -> str:

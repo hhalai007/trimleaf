@@ -58,7 +58,7 @@ def test_compare():
     got = [(d.level, d.package, d.text) for d in compare(old, new)]
     assert (2, "com.new.apk", "New app, not from an app store. Has: Accessibility service") in got
     assert (2, "com.a.a", "Gained access: SMS, Camera") in got
-    assert (1, "com.a.a", "Grew by 858 MB") in got and (0, "com.a.a", "Updated from 1 to 2") in got
+    assert (1, "com.a.a", "Grew by 900 MB") in got and (0, "com.a.a", "Updated from 1 to 2") in got
     assert (1, "com.gone.x", "Removed") in got and compare(new, new) == []
 
 

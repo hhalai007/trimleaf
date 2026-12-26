@@ -22,12 +22,13 @@ from ..memory import BATTERY_KINDS, PhoneMemory, effect
 from ..battery import FIX_TEXT
 from ..models import PRESETS, App, Criteria, Snapshot, matches
 from ..scanner import scan
-from . import theme
+from . import taskbar, theme
 from .common import Task, human_date, human_size
 from .dialogs import ConfirmDialog, ConnectDialog, ResultsDialog, RevokeDialog
 from .pages import FIX_LABELS, BatteryPage, OverviewPage, WelcomePage
 from .documents import DocumentsPage
 from .gallery import MediaPage, clear_temp
+from .video import VideoPage
 from .history import ChangesTab, HistoryTab
 from .table import (ACCESS, ALERTS, APP, BATTERY, INSTALLED, OPENED, PACKAGE, REMOVAL, SIZE, STATUS, AppFilter, AppModel, AppTable, RowDelegate,
                     battery_text, opened_text)
@@ -79,6 +80,7 @@ class Window(QMainWindow):
              ("battery", "Battery", "What drains it, why, and what helps"),
              ("changes", "What changed", "Differences between scans"),
              ("media", "Photos and videos", "Look through them, and find what you can let go"),
+             ("videos", "Video analyzer", "Who is in a video and when, and moments by what they show"),
              ("documents", "Documents", "PDFs, office files and downloads: read them, clear them out"),
              ("storage", "Clean up", "Duplicates, large files and leftovers"),
              ("undo", "Undo and results", "What you changed, and whether it helped"),
@@ -123,12 +125,12 @@ class Window(QMainWindow):
         self.stack.addWidget(self.welcome)
         self.tools = [ChangesTab(self), HistoryTab(self), StorageTab(self), RestoreTab(self), PhoneTab(self)]
         self.overview, self.battery_page, self.media = OverviewPage(self), BatteryPage(self), MediaPage(self)
-        self.documents = DocumentsPage(self)
+        self.documents, self.videos = DocumentsPage(self), VideoPage(self)
         undo = QTabWidget()
         undo.addTab(self.tools[1], "Changes you made")
         undo.addTab(self.tools[3], "Removed system apps")
         self.pages = {"overview": self.overview, "apps": self._apps_tab(), "battery": self.battery_page,
-                      "changes": self.tools[0], "media": self.media, "documents": self.documents, "storage": self.tools[2], "undo": undo, "phone": self.tools[4]}
+                      "changes": self.tools[0], "media": self.media, "videos": self.videos, "documents": self.documents, "storage": self.tools[2], "undo": undo, "phone": self.tools[4]}
         for page in self.pages.values():
             self.stack.addWidget(page)
 
@@ -217,15 +219,17 @@ class Window(QMainWindow):
             self.media.ensure()
         elif key == "documents":
             self.documents.ensure()
+        elif key == "videos":
+            self.videos.ensure()
         self._place()
 
     def _show_notice(self):
         self.notice.setVisible(bool(self.warning.text() and self.snapshot) and self.page in ("overview", "apps", "battery"))
 
     def _place(self):
-        """Without a scanned phone, every page is the welcome page."""
+        """Without a scanned phone, every page is the welcome page, except the video analyzer: it also opens files from here."""
         self.welcome.show_state(self.busy, bool(self.device_list) and not self.phone)
-        self.stack.setCurrentWidget(self.pages[self.page] if self.snapshot else self.welcome)
+        self.stack.setCurrentWidget(self.pages[self.page] if self.snapshot or self.page == "videos" else self.welcome)
 
     def show_preset(self, i: int):
         self.reset_filters()
@@ -383,6 +387,7 @@ class Window(QMainWindow):
             area = (self.screen() or QApplication.primaryScreen()).availableGeometry()
             self.resize(min(1360, area.width() * 9 // 10), min(860, area.height() * 9 // 10))
             self.move(area.center() - self.rect().center())
+        taskbar.claim_window(int(self.winId()))
         self.show()
         QTimer.singleShot(0, self.fit)  # the title bar's height is only known once shown
         self.windowHandle().screenChanged.connect(lambda _: QTimer.singleShot(400, self.fit))
@@ -410,6 +415,7 @@ class Window(QMainWindow):
     def closeEvent(self, e):
         theme.save_settings(window=bytes(self.saveGeometry().toBase64()).decode())
         self.media.shut()
+        self.videos.shut()
         clear_temp()
         super().closeEvent(e)
 
@@ -899,9 +905,7 @@ class Window(QMainWindow):
 
 
 def main() -> int:
-    if sys.platform == "win32":  # otherwise the taskbar groups us under Python's icon
-        import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Trimleaf.Trimleaf")
+    taskbar.claim_process()
     app = QApplication(sys.argv)
     app.setApplicationName("Trimleaf")
     app.setWindowIcon(QIcon(str(ASSETS / "trimleaf.ico")))
@@ -950,6 +954,18 @@ def self_check(report: str) -> int:
             assert abs(float(scenes.meaning("car") @ scenes.meaning("car")) - .3) < .3 and scenes.whole(
                 (ASSETS / "trimleaf.png").read_bytes()).shape == (scenes.SIZE,)
             assert scenes.closer((ASSETS / "trimleaf.png").read_bytes()).shape == (4, scenes.SIZE)
+        from PyQt6.QtGui import QImage
+
+        from .. import film, reader, videos, vision
+        film._load()    # the video libraries that come with Qt
+        if faces.installed() and scenes.installed():
+            seen = videos.examine(0, np.zeros((360, 640, 3), np.uint8), True)
+            assert seen.whole.shape == (scenes.SIZE,) and not seen.faces and seen.still
+        if vision.installed(scenes.LANGUAGES):
+            assert len(scenes.Pieces()("گاڑی")) > 2
+        if reader.installed():
+            assert reader.read(QImage(str(ASSETS / "trimleaf.png"))) is not None
+        assert len((ASSETS / "letters.txt").read_text(encoding="utf-8").split("\n")) == 18708
         assert DEX.stat().st_size > 5000 and not QApplication.windowIcon().isNull()
         assert not window.nav["apps"].icon().isNull()
         text, code = "ok", 0

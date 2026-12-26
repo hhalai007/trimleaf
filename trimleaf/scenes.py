@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import re
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
@@ -22,6 +23,12 @@ MODELS = {  # file: (address, sha256)
     "clip-text.onnx": (_HUB + "onnx/text_model_quantized.onnx", "73baab855d406190da9faa498cfedf65f15cf309f4cc7385b7b032e6d08e5c3a"),
     "clip-vision.onnx": (_HUB + "onnx/vision_model_quantized.onnx",
                          "583fd1110a514667812fee7d684952aaf82a99b959760c8d7dca7e0ab9839299")}
+# Reads searches in about 50 languages and answers in the same numbers, so nothing has to be learned again.
+_MANY = "https://huggingface.co/sentence-transformers/clip-ViT-B-32-multilingual-v1/resolve/58edf8cada/"
+LANGUAGES = {
+    "many-tokens.json": (_MANY + "tokenizer.json", "5b4e1a8171c81dfd666ae40265b9530c6e0b3d53923fe8ac493dcc84229adf81"),
+    "many-last.safetensors": (_MANY + "2_Dense/model.safetensors", "d12568dc7300970a4d3dbb49068ad16cd89b99840b74b026f8e48071e9414f74"),
+    "many-text.onnx": (_MANY + "onnx/model_qint8_arm64.onnx", "3bed77e83926519660b5c0833cb3321cfde952331edec4f7d501c7d384b8a8a7")}
 SIZE = 512              # numbers per view
 _MEAN = np.array([0.48145466, 0.4578275, 0.40821073], np.float32) * 255
 _SPREAD = np.array([0.26862954, 0.26130258, 0.27577711], np.float32) * 255
@@ -78,8 +85,65 @@ class Words:
         return out + [49407] * (length - len(out))
 
 
+class Pieces:
+    """How the language pack cuts text: words and signs first, then the longest known pieces."""
+
+    def __init__(self):
+        self.ids = json.loads((vision.FOLDER / "many-tokens.json").read_text(encoding="utf-8"))["model"]["vocab"]
+
+    def __call__(self, text: str, length: int = 128) -> list[int]:
+        out = [101]
+        for word in self._split(text):
+            found, start = [], 0
+            while start < len(word) <= 100:
+                end = next((e for e in range(len(word), start, -1) if ("##" if start else "") + word[start:e] in self.ids), 0)
+                if not end:
+                    break
+                found.append(self.ids[("##" if start else "") + word[start:end]])
+                start = end
+            out += found if start == len(word) else [100]
+        return out[:length - 1] + [102]
+
+    @staticmethod
+    def _split(text: str) -> list[str]:
+        out = []
+        for c in text:
+            kind, n = unicodedata.category(c), ord(c)
+            if c.isspace() or kind == "Zs":
+                out.append(" ")
+            elif kind in ("Cc", "Cf") or n in (0, 0xFFFD):
+                continue
+            elif kind[0] == "P" or 33 <= n <= 126 and not c.isalnum() or 0x3400 <= n <= 0x4DBF or 0x4E00 <= n <= 0x9FFF \
+                    or 0xF900 <= n <= 0xFAFF or 0x20000 <= n <= 0x2FA1F:
+                out.append(f" {c} ")
+            else:
+                out.append(c)
+        return "".join(out).split()
+
+
 _words: Words | None = None
+_many: tuple[Pieces, np.ndarray] | None = None
 _known: dict[str, np.ndarray] = {}
+
+
+def forget_words() -> None:
+    """After the language pack came or went: its numbers for a search differ a little."""
+    global _many
+    _many = None
+    _known.clear()
+    vision.release("clip-text.onnx", "many-text.onnx")
+
+
+def _read(text: str) -> np.ndarray:
+    global _words, _many
+    if not vision.installed(LANGUAGES):
+        _words = _words or Words()
+        return vision.run("clip-text.onnx", np.array([_words(text)], np.int64), ["text_embeds"])[0][0]
+    if _many is None:
+        raw = (vision.FOLDER / "many-last.safetensors").read_bytes()
+        _many = Pieces(), np.frombuffer(raw, "<f4", SIZE * 768, 8 + int.from_bytes(raw[:8], "little")).reshape(SIZE, 768)
+    ids = np.array([_many[0](text)], np.int64)
+    return _many[1] @ vision.run("many-text.onnx", {"input_ids": ids, "attention_mask": np.ones_like(ids)})[0][0].mean(0)
 
 
 def _unit(v: np.ndarray) -> np.ndarray:
@@ -87,9 +151,7 @@ def _unit(v: np.ndarray) -> np.ndarray:
 
 
 def _meaning(text: str, prompts=_PROMPTS) -> np.ndarray:
-    global _words
-    _words = _words or Words()
-    rows = [vision.run("clip-text.onnx", np.array([_words(p.format(text))], np.int64), ["text_embeds"])[0][0] for p in prompts]
+    rows = [_read(p.format(text)) for p in prompts]
     return _unit(_unit(np.stack(rows)).mean(0))
 
 
@@ -123,6 +185,12 @@ def whole(preview: bytes) -> np.ndarray | None:
     return _see(vision.part(image, (w - side) // 2, (h - side) // 2, side, side, 224, 224))
 
 
+def glance(frame: bytes) -> np.ndarray | None:
+    """A whole frame of a video in one look."""
+    image = vision.picture(frame)
+    return None if image is None else _see(vision.part(image, 0, 0, image.width(), image.height(), 224, 224))
+
+
 def closer(preview: bytes) -> np.ndarray | None:
     """The four corners, larger: finds small things, and what the middle square cuts off."""
     image = vision.picture(preview)
@@ -134,27 +202,35 @@ def closer(preview: bytes) -> np.ndarray | None:
     return np.stack([_see(vision.part(image, x, y, wide, tall, 224, 224)) for y in (0, h - tall) for x in (0, w - wide)])
 
 
-def index(library: Library, items: list[Item], progress: Callable[[str, int, int], None], stopped: Callable[[], bool]) -> None:
-    """Measure photos that have a preview. First all of them quickly, so searching works soon, then a closer look."""
+def index(library: Library, items: list[Item], progress: Callable[[str, int, int], None], stopped: Callable[[], bool],
+          steps: tuple[int, ...] = (1, 2)) -> None:
+    """Measure photos that have a preview. First all of them quickly, so searching works soon, then a closer look.
+
+    The closer look is four fifths of the work and adds little: in a test with 500 photos and 32 things, the average
+    precision went from 0.62 to 0.65. So it comes last and can be left out.
+    """
     seen = library.looks()
     wanted = [i for i in items if not i.video and (i.path, i.size) in seen]
     for step, name, work in ((1, "Learning what is in", whole), (2, "Taking a closer look at", closer)):
+        if step not in steps:
+            continue
         levels = library.scene_levels()
         todo = [i for i in wanted if levels.get((i.path, i.size), 0) < step]
         done, shown = 0, 0.0
         progress(name, 0, len(todo))
-        with ThreadPoolExecutor(vision.THREADS) as pool:
-            for at in range(0, len(todo), 200):
-                if stopped():
-                    return
-                part = todo[at:at + 200]
-                previews = library.cached(part)
+        size = 200 if step == 1 else 60
+        for at in range(0, len(todo), size):
+            if stopped():
+                return
+            part = todo[at:at + size]
+            previews = library.cached(part)
+            with vision.pool() as pool:  # a new one each time, so that another speed works at once
                 found = {i: v for i, v in zip(previews, pool.map(work, previews.values())) if v is not None}
-                library.add_scenes(found, step)
-                done += len(part)
-                if time.monotonic() - shown > .3 or done == len(todo):
-                    shown = time.monotonic()
-                    progress(name, done, len(todo))
+            library.add_scenes(found, step)
+            done += len(part)
+            if time.monotonic() - shown > .3 or done == len(todo):
+                shown = time.monotonic()
+                progress(name, done, len(todo))
     vision.release("clip-vision.onnx")
 
 
@@ -203,9 +279,28 @@ class Index:
         s = self.scores([meaning(text)])[:, 0]
         return [(self.keys[k], float(s[k])) for k in np.argsort(-s)]
 
+    def alike(self, examples: list[tuple[str, int]]) -> dict[tuple[str, int], float]:
+        """How well each photo fits a few examples. LIKELY and MAYBE mean the same as for words."""
+        at = {k: n for n, k in enumerate(self.keys)}
+        rows = [at[k] for k in examples if k in at][:200]
+        if not rows:
+            return {}
+        seen = _unit(self.middle[rows].astype(np.float32))
+        # What all pictures have in common is taken away first.
+        common = _unit(self.middle[::max(1, len(self) // 2000)].astype(np.float32)).mean(0)
+        total = seen.sum(0)
+        wanted = _unit(total) - common
+        if len(seen) == 1:
+            least = .45 * float(seen[0] @ wanted)
+        else:  # each example is judged by the others, which shows how alike this kind of photo is
+            own = sorted(float(v @ (_unit(total - v) - common)) for v in seen)
+            least = .9 * own[len(own) // 2]
+        s = self._likeness(self.middle, wanted[:, None])[:, 0] * LIKELY / max(.05, least)
+        return dict(zip(self.keys, s.tolist()))
+
     def things(self) -> dict[str, list[tuple[str, int]]]:
         """Photos that clearly show one of the everyday things, best first."""
-        with ThreadPoolExecutor(vision.THREADS) as pool:
+        with ThreadPoolExecutor(max(2, vision.CORES // 2)) as pool:
             meaning("")  # once, before the others need it
             words = list(pool.map(meaning, THINGS.values()))
         s = self.scores(words)

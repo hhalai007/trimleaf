@@ -167,7 +167,7 @@ def dark(items: list[Item], looks: dict) -> list[Item]:
     return [i for i in items if not i.video and (v := looks.get((i.path, i.size))) and (v[3] < DARK or v[4] < FLAT)]
 
 
-def similar(items: list[Item], looks: dict, distance: int = 9) -> list[list[Item]]:
+def similar(items: list[Item], looks: dict, distance: int = 9, faces: dict | None = None) -> list[list[Item]]:
     """Groups of near-identical photos, best one first; most space to win first.
 
     Every member is compared with the group's first photo, so groups cannot drift from A to B to C.
@@ -194,10 +194,21 @@ def similar(items: list[Item], looks: dict, distance: int = 9) -> list[list[Item
         if len(hits):
             free[hits] = False
             members = [use[n], *(use[k] for k in hits)]
-            # Best = not blurry, then most pixels, then sharpest, then the larger file.
+            # Best = not blurry, then most visible faces, then most pixels, then sharpest, then the larger file.
             # Pixels only count when known for all, or a photo not indexed yet would lose unfairly.
             known = all(m[0].width and m[0].height for m in members)
-            members.sort(key=lambda m: (m[1][2] < BLURRY, -(m[0].width * m[0].height) if known else 0,
+            members.sort(key=lambda m: (m[1][2] < BLURRY, -(faces or {}).get((m[0].path, m[0].size), 0), -(m[0].width * m[0].height) if known else 0,
                                         -round(m[1][2] / 4), -m[0].size))
             groups.append([i for i, _ in members])
     return sorted(groups, key=lambda g: -sum(i.size for i in g[1:]))
+
+
+KEEP = {"best": "Trimleaf's suggestion", "old": "The oldest", "new": "The newest", "big": "The largest file",
+        "camera": "The one in the camera folder", "chat": "The one outside WhatsApp"}
+
+
+def keep_first(group: list[Item], rule: str) -> list[Item]:
+    """The same photos, with the one that the rule keeps in front."""
+    order = {"old": lambda i: i.taken, "new": lambda i: -i.taken, "big": lambda i: -i.size, "camera": lambda i: not i.camera,
+             "chat": lambda i: i.whatsapp}.get(rule)
+    return sorted(group, key=order) if order else group

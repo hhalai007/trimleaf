@@ -6,6 +6,8 @@ import android.graphics.Paint;
 import android.graphics.RectF;
 import android.media.ExifInterface;
 import android.media.MediaDataSource;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -19,7 +21,9 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -33,6 +37,8 @@ import java.util.concurrent.Semaphore;
  * Length 0 = unreadable.
  * Kind "f<edge>:<x,y,w,h;...>" instead cuts out faces: boxes in 1/10000 of the upright photo, which is decoded
  * at about <edge> pixels. The answer is one JPEG with the square cut-outs below each other, and zeros as measures.
+ * Kind "c<most>" looks into a video: "milliseconds length\n" and a small JPEG for each frame that shows something new.
+ * Kind "t<edge>" sends the picture itself at about <edge> pixels, sharp enough to read its text. Long narrow ones stay larger.
  * Ends as soon as its input closes. The measures must match looks.py.
  */
 public class Looker {
@@ -93,6 +99,28 @@ public class Looker {
                 send(head, jpg);
                 return;
             }
+            if (kind.startsWith("c")) {
+                FILMS.acquire();  // phones can only open a few videos at a time
+                try {
+                    jpg = frames(path, Integer.parseInt(kind.substring(1)));
+                } finally {
+                    FILMS.release();
+                }
+                if (jpg.length > 0) head = id + " " + jpg.length + " 0 0 0 0 0 0 0 0 0 0 0 0\n";
+                send(head, jpg);
+                return;
+            }
+            if (kind.startsWith("t")) {
+                Bitmap b = legible(path, size, Integer.parseInt(kind.substring(1)));
+                if (b != null) {
+                    ByteArrayOutputStream bytes = new ByteArrayOutputStream(1 << 18);
+                    b.compress(Bitmap.CompressFormat.JPEG, 88, bytes);
+                    jpg = bytes.toByteArray();
+                    head = id + " " + jpg.length + " 0 0 0 0 0 0 0 0 0 0 " + size[0] + " " + size[1] + "\n";
+                }
+                send(head, jpg);
+                return;
+            }
             Bitmap b = kind.equals("v") ? video(path) : image(path, size, WORK);
             if (b != null) {
                 b = fit(b, WORK);
@@ -107,6 +135,24 @@ public class Looker {
             head = id + " 0 0 0 0 0 0 0 0 0 0 0 0 0\n";
         }
         send(head, jpg);
+    }
+
+    static final Semaphore LARGE = new Semaphore(4, true);
+
+    static Bitmap legible(String path, int[] size, int edge) throws Exception {
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(path, o);
+        double most = Math.max(o.outWidth, o.outHeight), least = Math.min(o.outWidth, o.outHeight);
+        if (least <= 0) return null;
+        int work = (int) Math.min(12000, edge * Math.max(1, most / (least * 2.4)));
+        LARGE.acquire();  // several large pictures at once would fill the memory
+        try {
+            Bitmap b = image(path, size, work);
+            return b == null ? null : fit(b, work);
+        } finally {
+            LARGE.release();
+        }
     }
 
     static byte[] faces(String path, String what, int[] size) throws Exception {
@@ -203,6 +249,97 @@ public class Looker {
         } finally {
             r.release();
         }
+    }
+
+    static final Semaphore FILMS = new Semaphore(2, true);
+
+    static byte[] frames(String path, int most) throws Exception {
+        long end = System.nanoTime() + 60_000_000_000L;
+        ByteArrayOutputStream all = new ByteArrayOutputStream(1 << 17);
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        try {
+            r.setDataSource(new Source(path));
+            String length = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+            List<Long> wanted = times(length == null ? 0 : Long.parseLong(length), most);
+            // Frames that the video holds complete are quick to open. Some videos have very few of them; then a few others are worked out.
+            List<Long> whole = whole(path, wanted), use = whole;
+            boolean exact = whole.size() * 3 < wanted.size();
+            if (exact) {
+                use = new ArrayList<>();
+                for (int n = 0; n < wanted.size(); n += Math.max(1, wanted.size() / 12)) use.add(wanted.get(n));
+            }
+            int[] last = null;
+            for (long ms : use) {
+                if (System.nanoTime() > end) break;
+                alive = System.nanoTime();
+                Bitmap b = r.getScaledFrameAtTime(ms * 1000, exact ? MediaMetadataRetriever.OPTION_CLOSEST : MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 256, 256);
+                if (b == null) continue;
+                if (b.getConfig() != Bitmap.Config.ARGB_8888) b = b.copy(Bitmap.Config.ARGB_8888, false);
+                int[] grey = grey(b);
+                if (blank(grey) || last != null && same(grey, last)) continue;
+                last = grey;
+                ByteArrayOutputStream one = new ByteArrayOutputStream(1 << 14);
+                b.compress(Bitmap.CompressFormat.JPEG, 72, one);
+                all.write((ms + " " + one.size() + "\n").getBytes("US-ASCII"));
+                one.writeTo(all);
+            }
+        } finally {
+            r.release();
+        }
+        return all.toByteArray();
+    }
+
+    /** When to look, in milliseconds. */
+    static List<Long> times(long length, int most) {
+        List<Long> out = new ArrayList<>();
+        long step = Math.max(length <= 120_000 ? 2000 : length <= 1_200_000 ? 5000 : 15_000, length / most);
+        if (length <= step) out.add(Math.max(0, length / 2));
+        else for (long t = step / 2; t < length && out.size() < most; t += step) out.add(t);
+        return out;
+    }
+
+    static List<Long> whole(String path, List<Long> wanted) {
+        List<Long> out = new ArrayList<>();
+        MediaExtractor x = new MediaExtractor();
+        try {
+            x.setDataSource(new Source(path));
+            for (int n = 0; n < x.getTrackCount(); n++) {
+                String type = x.getTrackFormat(n).getString(MediaFormat.KEY_MIME);
+                if (type == null || !type.startsWith("video/")) continue;
+                x.selectTrack(n);
+                for (long ms : wanted) {
+                    x.seekTo(ms * 1000, MediaExtractor.SEEK_TO_CLOSEST_SYNC);
+                    long at = x.getSampleTime() / 1000;
+                    if (x.getSampleTime() >= 0 && !out.contains(at)) out.add(at);
+                }
+                break;
+            }
+        } catch (Exception e) {
+            out.clear();
+        } finally {
+            x.release();
+        }
+        return out;
+    }
+
+    static int[] grey(Bitmap b) {
+        int[] p = new int[256];
+        Bitmap.createScaledBitmap(b, 16, 16, true).getPixels(p, 0, 16, 0, 0, 16, 16);
+        for (int i = 0; i < 256; i++) p[i] = ((p[i] >> 16 & 255) * 3 + (p[i] >> 8 & 255) * 6 + (p[i] & 255)) / 10;
+        return p;
+    }
+
+    static boolean blank(int[] g) {
+        double mean = 0, off = 0;
+        for (int v : g) mean += v / 256.0;
+        for (int v : g) off += Math.abs(v - mean) / 256;
+        return mean < 8 || off < 3;
+    }
+
+    static boolean same(int[] a, int[] b) {
+        int sum = 0;
+        for (int i = 0; i < 256; i++) sum += Math.abs(a[i] - b[i]);
+        return sum < 5 * 256;
     }
 
     static class Source extends MediaDataSource {

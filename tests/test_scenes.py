@@ -113,6 +113,10 @@ def test_searching_on_the_page(lib, monkeypatch):
     page.things_list.opened.emit(list(scenes.THINGS).index("Cars"))
     assert until(lambda: page.grid.flat) and page.view == "search"
     assert set(page.grid.flat[:3]) == {a, b, c} and page.grid.flat[3:] == [d]  # the weaker one in its own section
+    page.MOST_WEAK = 2  # the heading says when some are left out
+    page.results = [((i.path, i.size), .08) for i in lib.items]
+    assert page._found_sections({(i.path, i.size): i for i in lib.items})[0] == [
+        ("Could also fit for “Cars”, the first 2 of 6", lib.items[:2])]
     page.search("zebra crossing")
     assert until(lambda: page.results and page.grid.flat)
     assert "Nothing clearly shows" in page._found_sections({(i.path, i.size): i for i in lib.items})[0][0][0]

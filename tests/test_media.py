@@ -150,7 +150,7 @@ def test_a_cut_batch_is_retried_and_losses_are_counted(tmp_path, monkeypatch):
     lib.helper_works = False
     items = [item(n) for n in range(4)]
 
-    def fetch(batch, limit=512):
+    def fetch(batch, limit=512, whole=False):
         if len(batch) > 1:
             return {batch[0]: scene(0)}  # the rest was lost on the way
         return {} if batch[0].id == 3 else {batch[0]: scene(batch[0].id)}

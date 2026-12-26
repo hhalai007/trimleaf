@@ -1,5 +1,5 @@
 """Facts about the app, in one place."""
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 REPO = "https://github.com/hhalai007/trimleaf"
 SUPPORT = "https://www.patreon.com/halai007"
 

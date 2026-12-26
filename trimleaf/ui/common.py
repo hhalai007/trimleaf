@@ -10,9 +10,9 @@ def human_size(n: int | None) -> str:
     if n is None:
         return "unknown"
     for unit in ("B", "KB", "MB"):
-        if n < 1024:
+        if n < 1000:  # as in Android's own settings
             return f"{n:.0f} {unit}"
-        n /= 1024
+        n /= 1000
     return f"{n:.1f} GB"
 
 

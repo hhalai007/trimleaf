@@ -64,6 +64,12 @@ class Item:
         return "whatsapp" in self.path.lower()
 
     @property
+    def part(self) -> str:
+        """What this is within WhatsApp, by its own folders."""
+        p = self.path.lower()
+        return "stickers" if "stickers" in p else "gifs" if "animated gifs" in p or self.mime == "image/gif" else "sent" if "/sent/" in p else ""
+
+    @property
     def camera(self) -> bool:
         return "/dcim/" in self.path.lower() and not self.screenshot
 
@@ -74,6 +80,14 @@ class Person(NamedTuple):
     hidden: int
     photos: int
     jpg: bytes
+
+
+class Kind(NamedTuple):
+    """An own category: a name and examples of what belongs in it, and what does not."""
+    id: int
+    name: str
+    good: list[tuple[str, int]]
+    bad: set[tuple[str, int]]
 
 
 def extension(path: str) -> str:
@@ -200,6 +214,8 @@ class Library:
         self.db.execute("DROP TABLE IF EXISTS look")  # measured differently by an earlier version
         self.db.execute(f"CREATE TABLE IF NOT EXISTS look2 (path TEXT, size INTEGER, {', '.join(Look._fields)}, "
                         "PRIMARY KEY (path, size)) WITHOUT ROWID")
+        if "places" not in {r[1] for r in self.db.execute("PRAGMA table_info(page)")}:
+            self.db.execute("DROP TABLE IF EXISTS page")  # read by a test version, screenshots only and without places
         # Faces. "searched" also remembers photos without any; "apart" the faces the user took out of a person.
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS searched (path TEXT, size INTEGER, PRIMARY KEY (path, size)) WITHOUT ROWID;
@@ -210,7 +226,14 @@ class Library:
             CREATE INDEX IF NOT EXISTS face_person ON face (person);
             CREATE TABLE IF NOT EXISTS person (id INTEGER PRIMARY KEY, name TEXT DEFAULT '', kept INTEGER DEFAULT 0,
                                                hidden INTEGER DEFAULT 0, cover INTEGER);
-            CREATE TABLE IF NOT EXISTS apart (face INTEGER, person INTEGER, PRIMARY KEY (face, person)) WITHOUT ROWID;""")
+            CREATE TABLE IF NOT EXISTS apart (face INTEGER, person INTEGER, PRIMARY KEY (face, person)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS clip (path TEXT, size INTEGER, PRIMARY KEY (path, size)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS frame (path TEXT, size INTEGER, ms INTEGER, seen BLOB, jpg BLOB);
+            CREATE INDEX IF NOT EXISTS frame_path ON frame (path);
+            CREATE TABLE IF NOT EXISTS page (path TEXT, size INTEGER, label TEXT, body TEXT, places BLOB, PRIMARY KEY (path, size));
+            CREATE TABLE IF NOT EXISTS kind (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE IF NOT EXISTS example (kind INTEGER, path TEXT, size INTEGER, good INTEGER,
+                                                PRIMARY KEY (kind, path)) WITHOUT ROWID;""")
         self.db.commit()
 
     def close(self):
@@ -261,15 +284,14 @@ class Library:
         for p in gone:
             self.by_path.pop(p, None)
         with self.lock:
-            for table in ("thumb", "look2", "searched", "face", "scene"):
+            for table in ("thumb", "look2", "searched", "face", "scene", "clip", "frame", "page", "example"):
                 self.db.executemany(f"DELETE FROM {table} WHERE path=?", [(p,) for p in gone])
             self.db.commit()
 
     def clear_cache(self) -> None:
         with self.lock:
-            self.db.execute("DELETE FROM thumb")
-            self.db.execute("DELETE FROM look2")
-            self.db.execute("DELETE FROM scene")
+            for table in ("thumb", "look2", "scene", "clip", "frame", "page"):
+                self.db.execute(f"DELETE FROM {table}")
             self.db.commit()
             self.db.execute("VACUUM")
 
@@ -292,7 +314,102 @@ class Library:
         with self.lock:
             return self.db.execute("SELECT path, size, middle, corners FROM scene").fetchall()
 
+    # --- videos ---
+    def clips(self) -> set[tuple[str, int]]:
+        with self.lock:
+            return set(self.db.execute("SELECT path, size FROM clip"))
+
+    def add_clip(self, i: Item, frames: list[tuple[int, bytes, object]]) -> None:
+        """(milliseconds, small picture, numbers) of each frame. None at all: could not be read, and is not tried again."""
+        with self.lock:
+            self.db.execute("DELETE FROM frame WHERE path=?", (i.path,))
+            self.db.execute("INSERT OR REPLACE INTO clip VALUES (?,?)", (i.path, i.size))
+            self.db.executemany("INSERT INTO frame VALUES (?,?,?,?,?)", [(i.path, i.size, ms, v.tobytes(), jpg) for ms, jpg, v in frames])
+            self.db.commit()
+
+    def frame_rows(self) -> list[tuple[str, int, int, bytes]]:
+        with self.lock:
+            return self.db.execute("SELECT path, size, ms, seen FROM frame ORDER BY path, ms").fetchall()
+
+    def frame(self, i: Item, ms: int) -> bytes | None:
+        with self.lock:
+            row = self.db.execute("SELECT jpg FROM frame WHERE path=? AND size=? AND ms=?", (i.path, i.size, ms)).fetchone()
+        return row and row[0]
+
+    def clear_clips(self) -> None:
+        self._empty("clip", "frame")
+
+    # --- text in pictures ---
+    def pages(self) -> dict[tuple[str, int], str]:
+        """What each picture that was read is about: "code", "card", "identity" or nothing."""
+        with self.lock:
+            return {(p, s): label for p, s, label in self.db.execute("SELECT path, size, label FROM page")}
+
+    def add_pages(self, found: dict[Item, tuple[str, str, bytes]]) -> None:
+        with self.lock:
+            self.db.executemany("INSERT OR REPLACE INTO page VALUES (?,?,?,?,?)",
+                                [(i.path, i.size, label, text, places) for i, (text, label, places) in found.items()])
+            self.db.commit()
+
+    def text_rows(self) -> list[tuple[tuple[str, int], str]]:
+        with self.lock:
+            return [((p, s), body) for p, s, body in self.db.execute("SELECT path, size, body FROM page WHERE body != ''")]
+
+    def page_of(self, i: Item) -> tuple[str, bytes]:
+        """The text of a picture, and for each line its four corners in 1/10000 of the picture."""
+        with self.lock:
+            row = self.db.execute("SELECT body, places FROM page WHERE path=? AND size=?", (i.path, i.size)).fetchone()
+        return row or ("", b"")
+
+    def clear_pages(self) -> None:
+        self._empty("page")
+
+    def _empty(self, *tables: str) -> None:
+        with self.lock:
+            for table in tables:
+                self.db.execute(f"DELETE FROM {table}")
+            self.db.commit()
+            self.db.execute("VACUUM")
+            self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+    # --- own categories ---
+    def kinds(self) -> list[Kind]:
+        with self.lock:
+            rows = self.db.execute("SELECT id, name FROM kind ORDER BY name COLLATE NOCASE").fetchall()
+            told = self.db.execute("SELECT kind, path, size, good FROM example").fetchall()
+        return [Kind(n, name, [(p, s) for k, p, s, good in told if k == n and good],
+                     {(p, s) for k, p, s, good in told if k == n and not good}) for n, name in rows]
+
+    def add_kind(self, name: str) -> int:
+        with self.lock:
+            n = self.db.execute("INSERT INTO kind (name) VALUES (?)", (name,)).lastrowid
+            self.db.commit()
+        return n
+
+    def teach(self, kind: int, items: list[Item], good: bool) -> None:
+        """What is said later replaces what was said before."""
+        with self.lock:
+            self.db.executemany("INSERT OR REPLACE INTO example VALUES (?,?,?,?)", [(kind, i.path, i.size, int(good)) for i in items])
+            self.db.commit()
+
+    def rename_kind(self, kind: int, name: str) -> None:
+        with self.lock:
+            self.db.execute("UPDATE kind SET name=? WHERE id=?", (name, kind))
+            self.db.commit()
+
+    def drop_kind(self, kind: int) -> None:
+        with self.lock:
+            self.db.execute("DELETE FROM kind WHERE id=?", (kind,))
+            self.db.execute("DELETE FROM example WHERE kind=?", (kind,))
+            self.db.commit()
+
     # --- faces ---
+    def faced(self) -> dict[tuple[str, int], int]:
+        """How many faces each photo has. Photos where nobody looked for faces are missing."""
+        with self.lock:
+            return {(p, s): n for p, s, n in self.db.execute(
+                "SELECT path, size, (SELECT COUNT(*) FROM face f WHERE f.path=s.path AND f.size=s.size) FROM searched s")}
+
     def searched(self) -> set[tuple[str, int]]:
         with self.lock:
             return set(self.db.execute("SELECT path, size FROM searched"))
@@ -414,20 +531,20 @@ class Library:
             size += c
         return out + [slow[k:k + 2] for k in range(0, len(slow), 2)]
 
-    def fetch_all(self, items: list[Item], limit: int = WORK) -> dict[Item, QImage]:
+    def fetch_all(self, items: list[Item], limit: int = WORK, whole: bool = False) -> dict[Item, QImage]:
         """Like fetch, but one damaged or vanished file cannot take its neighbours down."""
-        got = self.fetch(items, limit)
+        got = self.fetch(items, limit, whole)
         if len(items) > 1:
             for i in items:
                 if i not in got:
-                    got |= self.fetch([i], limit)
+                    got |= self.fetch([i], limit, whole)
         return got
 
-    def fetch(self, items: list[Item], limit: int = WORK) -> dict[Item, QImage]:
-        """Get decoded previews in one round trip."""
+    def fetch(self, items: list[Item], limit: int = WORK, whole: bool = False) -> dict[Item, QImage]:
+        """Get decoded previews in one round trip. `whole`: never the small ones the phone keeps, if there is a choice."""
         root, lines = f"/storage/emulated/{self.user}", []
         for n, i in enumerate(items):
-            if (i.video, i.id) in self.ready:
+            if (i.video, i.id) in self.ready and not (whole and self._direct(i)):
                 lines.append(f"ao_get {n} {root}/{'Movies' if i.video else 'Pictures'}/.thumbnails/{i.id}.jpg")
             elif self._direct(i):
                 lines.append(f"ao_get {n} {shlex.quote(i.path)}")

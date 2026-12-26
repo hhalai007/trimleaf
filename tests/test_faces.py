@@ -79,15 +79,47 @@ def test_people_are_kept_and_corrected(lib):
     assert not lib.people() and not lib.searched()
 
 
-def test_models_with_a_wrong_fingerprint_are_refused(tmp_path, monkeypatch):
-    import io
+def test_models_come_from_our_copy_first_and_downloads_continue(tmp_path, monkeypatch):
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    body, asked = b"model" * 100, []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            asked.append((self.path, self.headers.get("Range")))
+            if self.path == "/own/b.onnx" or self.path == "/own/c.onnx":
+                self.send_error(404)
+                return
+            start = int(self.headers["Range"][6:-1]) if self.headers.get("Range") else 0
+            self.send_response(206 if start else 200)
+            self.send_header("Content-Length", str(len(body) - start))
+            self.end_headers()
+            self.wfile.write(body[start:200] if self.path == "/maker/c" and not start else body[start:])
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    root = f"http://127.0.0.1:{server.server_port}/"
     monkeypatch.setattr(vision, "FOLDER", tmp_path)
-    good = hashlib.sha256(b"model").hexdigest()
-    monkeypatch.setattr(faces, "MODELS", {"a.onnx": ("https://x/a", good), "b.onnx": ("https://x/b", "0" * 64)})
-    monkeypatch.setattr(vision.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(b"model"))
-    with pytest.raises(RuntimeError, match="damaged"):
-        faces.download()
-    assert [p.name for p in tmp_path.iterdir()] == ["a.onnx"] and not faces.installed()
+    monkeypatch.setattr(vision, "OWN", root + "own/")
+    good = hashlib.sha256(body).hexdigest()
+    try:
+        vision.download({"a.onnx": (root + "maker/a", good), "b.onnx": (root + "maker/b", good)})
+        assert [p for p, _ in asked] == ["/own/a.onnx", "/own/b.onnx", "/maker/b"]
+        with pytest.raises(RuntimeError, match="damaged"):
+            vision.download({"bad.onnx": (root + "maker/bad", "0" * 64)})
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["a.onnx", "b.onnx"]
+        with pytest.raises(OSError):  # the connection breaks after 200 of 500 bytes
+            vision.download({"c.onnx": (root + "maker/c", good)})
+        assert (tmp_path / "c.onnx.part").stat().st_size == 200
+        seen = []
+        vision.download({"c.onnx": (root + "maker/c", good)}, seen.append)
+        assert asked[-1] == ("/maker/c", "bytes=200-") and seen[-1] == 500
+        assert (tmp_path / "c.onnx").read_bytes() == body and vision.installed({"c.onnx": None})
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_page_shows_one_person(lib, monkeypatch):

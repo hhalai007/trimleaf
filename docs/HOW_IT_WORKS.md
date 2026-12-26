@@ -14,7 +14,12 @@ Trimleaf is a Python and Qt (PyQt6) desktop app that runs `adb` commands and rea
 | `actions.py`, `changes.py` | Everything that changes the phone, with undo and recipes |
 | `media.py`, `onphone.py`, `looks.py` | Photo library, the on-phone helper, photo analysis |
 | `vision.py` | Runs the neural networks with ONNX Runtime |
-| `scenes.py` | Finds photos by what they show |
+| `scenes.py` | Finds photos by what they show, by examples, and in more languages |
+| `clips.py` | Finds videos and the moment in them |
+| `film.py` | Takes pictures out of a video, with the FFmpeg libraries that come with Qt |
+| `videos.py` | The video analyzer: people, their moments, and the search inside a video |
+| `reader.py` | Reads text in pictures at any angle, and leaves out what is secret |
+| `words.py` | Finds texts by words, forgiving wrong letters |
 | `faces.py` | Finds faces and groups them into people |
 | `stream.py` | Plays videos over a local web server that only this computer can reach |
 | `docs.py` | Finds documents and their versions |
@@ -53,6 +58,27 @@ CLIP turns pictures and words into 512 numbers each, which are close together wh
 middle of every preview, then its four corners enlarged. A search compares the words with both, and subtracts what fits
 every photo a little. On 1,000 labelled photos this raised the average precision from 0.56 to 0.65. A larger, newer
 model (SigLIP 2) scored 0.52 in the same test, was five times slower and almost three times the size.
+
+**Videos** use the same model. The helper sends up to 240 small frames per video, skips dark and repeated ones, and the best
+frame counts. Long videos have to do a little better, because more frames mean more lucky hits.
+
+**Other languages:** a second text model gives the same 512 numbers for the same meaning, so photos stay as they are.
+
+**More like this** and **own categories** compare photos with photos, after taking away what all pictures share.
+
+## Video analyzer
+
+Qt's player skips pictures when it is late, so `film.py` calls the FFmpeg libraries that Qt brings along directly. It checks
+their versions first, because the places inside FFmpeg's structures are only fixed within one major version. Fast mode jumps from
+one place where decoding can begin to the next; the other modes read everything.
+
+In each picture that is looked at, YuNet finds the faces and SFace describes them. CLIP looks at the whole picture, at each head
+(at most once a second) and at each upper body. Looking at heads by themselves matters: on 203 heads from ordinary photos, 10 with sunglasses,
+the average precision for "sunglasses" was 0.35 for whole pictures, 0.79 for heads, and 0.84 when a head must also fit
+"sunglasses" better than "clear glasses" or "no glasses". That was a small test with photos, not with video.
+
+Faces at the same place in neighbouring pictures become one appearance. Appearances are then grouped like faces in photos, with
+one more rule: two that are visible at the same moment are never one person.
 
 ## The compiled helper
 

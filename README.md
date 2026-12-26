@@ -52,6 +52,8 @@ Wi-Fi works too. The [user guide](docs/USER_GUIDE.md) has the details, and help 
 | **What changed** | Compares scans: new apps, newly gained access, sudden growth. |
 | **Photos and videos** | Browse and play without copying. Finds similar, blurry and dark photos, documents, receipts and memes. |
 | **People** | Finds faces and sorts photos by person. Click a face to see all their photos. Runs on your computer. |
+| **More searches** | Inside videos, in Urdu, Hindi, Arabic and about 50 more languages, by the text in photos and screenshots, by "more like this", and in your own categories. Optional, on your computer. |
+| **Video analyzer** | A timeline of who is in a video and when, and a search for moments such as "sunglasses", "red jacket" or "riding a bike". For videos on the phone or on your computer. |
 | **Photo search** | Type what you want to find, such as "car" or "phone on a table", or browse common things. Runs on your computer. |
 | **Documents** | Preview PDFs and text; find identical copies, several versions, large and old files. |
 | **Undo and results** | Reverses most changes and shows whether each one really saved battery. |
@@ -69,8 +71,8 @@ Wi-Fi works too. The [user guide](docs/USER_GUIDE.md) has the details, and help 
 - Removing, resetting, disabling or limiting anything lists every item and asks first. Core Android parts, your
   keyboard and your home screen are protected.
 - Scans, photo previews, faces and history stay on your computer. Nothing is uploaded and there is no telemetry.
-- Trimleaf goes online only when you click: to fetch `adb` from Google, removal ratings and face models from GitHub, or the photo search model from
-  Hugging Face.
+- Trimleaf goes online only when you click: to fetch `adb` from Google, or removal ratings and
+  models from GitHub (models from their makers if GitHub fails).
 
 More in [Privacy](docs/PRIVACY.md) and [How it works](docs/HOW_IT_WORKS.md).
 

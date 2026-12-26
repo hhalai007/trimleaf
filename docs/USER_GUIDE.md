@@ -6,6 +6,7 @@
 - [Apps](#apps)
 - [Battery](#battery)
 - [Photos and videos](#photos-and-videos)
+- [Video analyzer](#video-analyzer)
 - [People](#people)
 - [Search photos](#search-photos)
 - [Documents and clean up](#documents-and-clean-up)
@@ -63,7 +64,13 @@ late. **Phone settings** at the top suggests changes to the phone itself.
 Hover a photo and click the circle to tick it; click the photo to view it. Videos play straight from the phone.
 
 **Analyze photos** looks at the folder and dates you have chosen. About 50,000 photos took 10 to 20 minutes on the phone
-it was measured with. You can stop and continue any time.
+it was measured with. You can stop and continue any time. It sorts and finds things to clean up. **Learn my photos**,
+next to it, makes photos searchable; see below. It includes the analysis, so you need not run both.
+
+**WhatsApp** has its own list: memes, GIFs, stickers, files you sent, and copies you also have elsewhere. A photo you received
+may exist only there, so look before you delete.
+
+**Similar photos** lets you choose which photo of each group stays, such as the oldest or the one outside WhatsApp.
 
 Deleted photos do **not** go to the phone's trash. When unsure, tick *Copy each one to this computer first*. If an app
 syncs your photos, its online copy may be deleted too.
@@ -101,7 +108,60 @@ continue.
 - **Best matches** usually fit. **Could also fit** is a mixed bag.
 - **How good is it?** With 1,000 labelled public photos and 80 kinds of things, 7 of the first 10 results were right on
   average. Large and clear subjects do much better than small things in the background. Check before deleting.
-- Videos are not searched.
+- A search on a person's page only shows photos of that person.
+
+**Search settings** adds, if you want them:
+
+- **Search in videos.** The phone takes a few small pictures out of each video. Results show the time of the best moment,
+  and play from there. No download.
+- **Search in more languages:** Urdu, Hindi, Arabic and about 50 more (139 MB). Nothing has to be learned again. In a test
+  with 500 public photos and 32 things, Urdu searches went from almost useless to about two thirds as good as English.
+  Results in other languages often land under **Could also fit**.
+- **Read the text in pictures** (39 MB). Latin letters, Chinese, Japanese, and simple Urdu print; Urdu in Nastaliq style and
+  handwriting are mostly not read. Screenshots come first, then all photos, which can take hours; stop and go on whenever you like.
+  Search finds words even if a letter is wrong; put them in "quotes" to find exactly those. In the viewer, the words you
+  searched for are marked. **Text** marks all lines: click one to copy it. Codes, passwords, card, account and identity
+  numbers are left out of what is saved, as far as they are recognized; phone and order numbers stay. **Old one-time codes**
+  lists screenshots of codes older than a week.
+
+After turning on videos or text, click **Learn my photos** again. It only looks at what is new.
+
+**On a slow computer:** set the speed to **quiet**, and leave **Look closer at photos** off under **Search settings**. The quick look
+alone does one fifth of the work and finds nearly as much. Learning can be stopped at any time and goes on where it was.
+
+**More like this**, in the photo viewer, finds photos that look like the one on screen.
+
+**Your own categories:** tick five or more photos of one kind and click **Put in a category…**. Trimleaf finds the rest and
+shows the category first under **Things**. Correct it with **Ticked belong here** and **Ticked do not belong here**.
+
+**With or without people** filters by the faces found under **People**. Photos where nobody looked for faces yet fit neither.
+
+## Video analyzer
+
+Shows who is in a video and when, and finds moments in it.
+
+1. Open the page **Video analyzer** and click **Open a video…**, or drop a file there. This also works without a phone. For a
+   video on the phone, open it under **Photos and videos** and click **Analyze video**. It is not copied.
+2. Choose how closely to look, and click **Analyze**. You can stop and continue later.
+   - **Smart** compares three pictures a second and looks closely where something changes, and after every cut.
+   - **Fast** looks at one picture every three seconds. Someone who is visible for one second is missed two times in three.
+   - **Thorough** looks closely three times a second. It takes two to three times as long as Smart.
+3. The timeline fills in while it works. Each row is a person; the bars show when they are visible.
+
+**On the timeline:** click a bar to go there. Click a face to play only that person's moments, one after another. Move the mouse
+over it to see small pictures. Ctrl and the mouse wheel, or + and −, show less or more time. A right click on a person offers
+**Name…**, **Same person as…** and **Hide**. Named people are recognized in other videos, and people you named in your photos
+are recognized here.
+
+**Search:** type *sunglasses*, *red jacket* or *riding a bike*. Sunglasses, hats and beards are searched on heads, clothes on
+upper bodies, everything else in the whole picture; **Look at** changes that. While a person is chosen, or with a name in the
+search (*Ali sunglasses*), only that person is searched. Results are guesses, the best first, so check them.
+
+**What it cannot do:** people whose face is never visible do not appear on the timeline and are not found by their clothes.
+Movements such as falling or waving are not recognized, and neither is speech.
+
+How long it takes depends on the video and the number of people in it. On a fast computer, one hour took from about two minutes to
+about ten minutes, for full HD with several people in every picture. 4K takes longer.
 
 ## Documents and clean up
 

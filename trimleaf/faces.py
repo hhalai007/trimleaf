@@ -8,7 +8,6 @@ Models: YuNet (MIT) finds faces, SFace (Apache 2.0) tells them apart. Both come 
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, NamedTuple
 
 import numpy as np
@@ -18,7 +17,6 @@ from PyQt6.QtGui import QImage, QPainter, QTransform
 from . import vision
 from .media import Item, Library, encode
 from .onphone import CROP, HelperError, Looker
-from .vision import THREADS
 
 _ZOO = "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/"
 MODELS = {  # file: (address, sha256)
@@ -156,8 +154,8 @@ def study(crops: list[np.ndarray]) -> list[tuple[np.ndarray, float] | None]:
 
 # --- grouping ------------------------------------------------------------------------
 
-def group(prints: np.ndarray, photos: np.ndarray, clear: np.ndarray, same: float = SAME, join: float = JOIN) -> np.ndarray:
-    """A group number per face, or -1 for faces that fit nobody.
+def group(prints: np.ndarray, photos, clear: np.ndarray, same: float = SAME, join: float = JOIN) -> np.ndarray:
+    """A group number per face, or -1 for faces that fit nobody. `photos`: the photo of each face, or a set of them.
 
     Joins the most alike first, and two groups only when their faces are alike on average, so one
     chance resemblance cannot chain two people together. Two faces in one photo are never one person.
@@ -185,7 +183,7 @@ def group(prints: np.ndarray, photos: np.ndarray, clear: np.ndarray, same: float
     pairs = pairs[np.argsort(-pairs[:, 0], kind="stable")]
     parent = list(range(len(x)))
     total, size = list(x), [1] * len(x)
-    seen = [{p} for p in photos[strong].tolist()]
+    seen = [set(p) if isinstance(p, (set, frozenset)) else {p} for p in (photos[k] for k in strong)]
 
     def root(i):
         while parent[i] != i:
@@ -274,7 +272,7 @@ def scan(library: Library, items: list[Item], progress: Callable[[int, int], Non
                 out.append(Face(x, y, w, h, real, got[0], jpg))
         return item, out
     try:
-        with ThreadPoolExecutor(THREADS) as pool:
+        with vision.pool() as pool:
             for at in range(0, len(todo), 400):
                 if stopped():
                     break

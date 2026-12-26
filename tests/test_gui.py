@@ -256,3 +256,49 @@ def test_pdf_preview(win, tmp_path):
     assert "2 pages" in page.facts.text() and page.stack.currentWidget() is page.pdf_view
     page._show_pdf(b"junk", "x")
     assert "damaged" in page.facts.text()
+
+
+def test_taskbar_identity_never_gets_in_the_way(win):
+    from trimleaf.ui import taskbar
+    # Tests have no real windows to claim; the program must start all the same.
+    assert taskbar.claim_window(int(win.winId())) is False and taskbar.claim_window(0) is False
+
+
+def test_enter_connects_and_does_not_close(monkeypatch):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QDialogButtonBox
+
+    from trimleaf.ui.dialogs import ConnectDialog
+
+    class NoAdb:
+        def discover(self):
+            return []
+    d, asked, closed = ConnectDialog(NoAdb(), None), [], []
+    monkeypatch.setattr(d, "_connect", lambda: asked.append("connect"))
+    monkeypatch.setattr(d, "_pair", lambda: asked.append("pair"))
+    d.finished.connect(closed.append)
+    d.show()
+    d.activateWindow()
+    QApplication.processEvents()
+
+    def enter(field, text, key=Qt.Key.Key_Return):
+        field.setFocus()
+        field.setText(text)
+        QTest.keyClick(field, key)
+    enter(d.address, "")
+    assert asked == [] and d.isVisible()
+    enter(d.address, "192.168.1.20:41234")
+    enter(d.address, "192.168.1.20:41234", Qt.Key.Key_Enter)
+    assert asked == ["connect", "connect"] and d.isVisible()
+    enter(d.pair_address, "192.168.1.20:37123")
+    assert len(asked) == 2 and d.focusWidget() is d.code  # the code is still missing
+    enter(d.code, "123456")
+    assert asked[2:] == ["pair"] and d.isVisible()
+    d.working = True
+    enter(d.address, "192.168.1.20:41234")  # not twice at once
+    assert len(asked) == 3 and not closed
+    close = d.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Close)
+    close.setFocus()
+    QTest.keyClick(close, Qt.Key.Key_Return)
+    assert closed == [0]

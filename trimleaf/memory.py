@@ -211,7 +211,7 @@ def compare(old: dict, new: dict, grown_mb: int = 200) -> list[Difference]:
         if a["enabled"] != b["enabled"]:
             out.append(Difference(1 if a["enabled"] else 0, name, "Turned on" if a["enabled"] else "Disabled"))
         if a["size"] is not None and b["size"] is not None and a["size"] - b["size"] >= grown_mb * 2 ** 20:
-            out.append(Difference(1, name, f"Grew by {(a['size'] - b['size']) / 2 ** 20:,.0f} MB"))
+            out.append(Difference(1, name, f"Grew by {(a['size'] - b['size']) / 1e6:,.0f} MB"))
         if a["version"] != b["version"]:
             out.append(Difference(0, name, f"Updated from {b['version'] or '?'} to {a['version'] or '?'}"))
     out += [Difference(1 if not b["system"] else 0, n, "Removed") for n, b in before.items() if n not in after]

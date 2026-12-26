@@ -24,7 +24,7 @@ class ConnectDialog(QDialog):
         intro.setWordWrap(True)
         box.addWidget(intro)
 
-        self.buttons = []
+        self.buttons, self.working = [], False
         if device and device.ready and not device.wireless and not device.serial.startswith("emulator-"):
             g = QGroupBox("Easiest: this phone is already on USB")
             row = QHBoxLayout(g)
@@ -66,9 +66,28 @@ class ConnectDialog(QDialog):
         self.message.setWordWrap(True)
         box.addWidget(self.message)
         close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        close.button(QDialogButtonBox.StandardButton.Close).setAutoDefault(False)  # or Enter in a field would close the window
         close.rejected.connect(self.reject)
         box.addWidget(close)
         self._discover()
+
+    def keyPressEvent(self, e):
+        """Enter does what the field it is pressed in is for."""
+        if e.key() not in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            super().keyPressEvent(e)
+            return
+        at = self.focusWidget()
+        if isinstance(at, QPushButton):
+            at.click()
+        elif at is self.found and self.found.currentItem():
+            self._pick(self.found.currentItem())
+        elif self.working:
+            return
+        elif at in (self.pair_address, self.code):
+            empty = next((f for f in (self.pair_address, self.code) if not f.text().strip()), None)
+            empty.setFocus() if empty else self._pair()
+        elif at is self.address and self.address.text().strip():
+            self._connect()
 
     def _button(self, text, slot):
         b = QPushButton(text)
@@ -78,6 +97,7 @@ class ConnectDialog(QDialog):
         return b
 
     def _busy(self, on: bool):
+        self.working = on
         for b in self.buttons:
             b.setEnabled(not on)
 
@@ -120,7 +140,9 @@ class ConnectDialog(QDialog):
 
     def _pick(self, item):
         kind, address = item.data(Qt.ItemDataRole.UserRole)
-        (self.pair_address if kind == "pairing" else self.address).setText(address)
+        field = self.pair_address if kind == "pairing" else self.address
+        field.setText(address)
+        (self.code if kind == "pairing" else field).setFocus()
 
 
 class ConfirmDialog(QDialog):
