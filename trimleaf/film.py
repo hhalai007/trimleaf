@@ -7,6 +7,7 @@ one major version, so the versions are checked first and anything else is refuse
 from __future__ import annotations
 
 import ctypes as c
+import os
 import sys
 from ctypes import POINTER, byref, c_char_p, c_int, c_int32, c_int64, c_void_p
 from pathlib import Path
@@ -34,6 +35,18 @@ class Shot(NamedTuple):
     picture: Callable[[], np.ndarray]       # height × width × red, green, blue. Only until the next shot is asked for.
 
 
+def _open(path: str) -> c.CDLL:
+    if sys.platform != "linux":
+        return c.CDLL(path)
+    # Python asks for every function at once. Some, for encrypted streams, are only there when Qt itself loads the library.
+    dlopen = c.CDLL(None).dlopen
+    dlopen.restype, dlopen.argtypes = c_void_p, [c_char_p, c_int]
+    handle = dlopen(os.fsencode(path), os.RTLD_LAZY)
+    if not handle:
+        raise OSError(path)
+    return c.CDLL(path, handle=handle)
+
+
 def _load() -> dict:
     global _libs
     if _libs is None:
@@ -41,7 +54,7 @@ def _load() -> dict:
         root = Path(PyQt6.__file__).parent / "Qt6"
         names = {"win32": "bin/{}-{}.dll", "darwin": "lib/lib{}.{}.dylib"}.get(sys.platform, "lib/lib{}.so.{}")
         try:
-            libs = {n: c.CDLL(str(root / names.format(n, v))) for n, v in VERSIONS.items()}
+            libs = {n: _open(str(root / names.format(n, v))) for n, v in VERSIONS.items()}
         except OSError as e:
             raise FilmError("This version of Qt cannot be used to look into videos. PyQt6 6.8 to 6.11 is needed.") from e
         for n, v in VERSIONS.items():
